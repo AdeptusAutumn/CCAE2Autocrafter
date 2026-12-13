@@ -1,0 +1,7 @@
+V3 Goal list
+Refractor into multiple split files for easier maintainability. Split files by scope
+    split the working parts from the gui parts as this may come in handy for a larger programm in the future
+    Changelog should live in a seperate file
+add config option for font size
+change the pgup/pgdown to arrowleft/right for pagination
+Disclaimer in main file should mention AI usage

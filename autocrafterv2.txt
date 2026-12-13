@@ -1,0 +1,1786 @@
+--[[
+    AE2 Auto Stock Crafter v2
+    For CC:Tweaked + Advanced Peripherals 0.7
+    Minecraft 1.20.1 / Monifactory
+
+    Requires:
+        - ComputerCraft / CC:Tweaked
+        - Advanced Peripherals
+        - AE2
+        - Advanced Peripherals ME Bridge
+
+    Improvements in v2:
+        - Fixed error when opening live monitor without an external monitor
+          or with no configured items
+        - Detects failed crafting jobs (missing ingredients / no free CPU)
+          instead of silently reporting "REQUESTED"
+        - Automatically resumes crafting when missing items are added
+        - Added pagination and scrolling to all menus and monitor displays
+        - Fixed search function typing 's' into the search input
+        - Monitor prioritizes displaying currently crafting items
+        - Optional external monitor support with automatic multi-page rotation
+        - Startup script installer (off by default, auto-starts monitoring)
+        - Minimum and maximum threshold support
+
+    Configuration is saved to:
+        /autocrafter.cfg
+
+    Controls:
+        Main menu:
+            Up/Down       - Select
+            Enter         - Activate
+            Q             - Quit
+
+        Live monitor:
+            Up/Down       - Scroll
+            PageUp/Down   - Page scroll
+            R             - Refresh now
+            Q/Esc         - Return to menu
+
+        Item selector / menus:
+            Up/Down       - Select
+            PageUp/Down   - Page scroll
+            Enter         - Select / Confirm
+            S             - Search (Add menu)
+            C             - Clear search (Add menu)
+            Q/Esc         - Back
+]]
+
+------------------------------------------------------------
+-- CONFIG
+------------------------------------------------------------
+
+local CONFIG_FILE = "autocrafter.cfg"
+local STARTUP_FILE = "startup.lua"
+
+-- How often the ME system is checked while monitoring (seconds).
+local CHECK_INTERVAL = 5
+
+-- Time to wait for AE2 to calculate a crafting plan (seconds).
+local CRAFT_VERIFY_DELAY = 0.6
+
+------------------------------------------------------------
+-- TERMINAL SETUP
+------------------------------------------------------------
+
+term.setCursorBlink(false)
+
+local w, h = term.getSize()
+local extMonitor = nil
+
+-- Dynamic page sizes based on terminal dimensions (standard CC terminal is 51x19)
+local MENU_ITEMS_PER_PAGE = math.max(5, h - 10)
+local TERM_MONITOR_ITEMS_PER_PAGE = math.max(2, math.floor((h - 7) / 3))
+
+------------------------------------------------------------
+-- BRIDGE
+------------------------------------------------------------
+
+local bridge = peripheral.find("meBridge")
+
+if not bridge then
+    term.clear()
+    term.setCursorPos(1, 1)
+
+    print("ERROR")
+    print()
+    print("No ME Bridge found.")
+    print()
+    print("Make sure:")
+    print("  1. The Advanced Peripherals")
+    print("     ME Bridge is connected.")
+    print("  2. The bridge is connected")
+    print("     to your AE2 network.")
+    print("  3. The computer can see it.")
+    print()
+    print("Expected peripheral:")
+    print("  meBridge")
+    print()
+    print("Press any key to exit.")
+
+    os.pullEvent("key")
+    return
+end
+
+------------------------------------------------------------
+-- CONFIGURATION
+------------------------------------------------------------
+
+local config = {
+    items = {},
+    useMonitor = false,
+    monitorName = nil,
+    monitorScale = 0.5,
+    startupEnabled = false
+}
+
+------------------------------------------------------------
+-- UTILITY FUNCTIONS
+------------------------------------------------------------
+
+local function clear()
+    w, h = term.getSize()
+    MENU_ITEMS_PER_PAGE = math.max(5, h - 10)
+    TERM_MONITOR_ITEMS_PER_PAGE = math.max(2, math.floor((h - 7) / 3))
+    term.clear()
+    term.setCursorPos(1, 1)
+end
+
+local function flushCharEvents()
+    -- Drain any queued char events from the shortcut key press
+    local timer = os.startTimer(0.05)
+    while true do
+        local event, p1 = os.pullEvent()
+        if event == "timer" and p1 == timer then
+            break
+        end
+    end
+end
+
+local function pause(message)
+    print()
+    print(message or "Press any key to continue...")
+    os.pullEvent("key")
+    flushCharEvents()
+end
+
+local function formatNumber(n)
+    n = tonumber(n) or 0
+
+    local str = tostring(math.floor(n))
+
+    while true do
+        local newStr, count = str:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+
+        str = newStr
+
+        if count == 0 then
+            break
+        end
+    end
+
+    return str
+end
+
+local function truncate(text, length)
+    text = tostring(text or "")
+
+    if length <= 0 then
+        return ""
+    end
+
+    if #text <= length then
+        return text
+    end
+
+    if length <= 3 then
+        return text:sub(1, length)
+    end
+
+    return text:sub(1, length - 3) .. "..."
+end
+
+local function padRight(text, length)
+    text = tostring(text or "")
+    if #text >= length then
+        return text:sub(1, length)
+    end
+    return text .. string.rep(" ", length - #text)
+end
+
+local function safeCall(func, ...)
+    local args = { ... }
+
+    local ok, a, b, c, d = pcall(function()
+        return func(table.unpack(args))
+    end)
+
+    if not ok then
+        return false, a
+    end
+
+    return true, a, b, c, d
+end
+
+local function getItemMin(item)
+    return tonumber(item.minThreshold or item.threshold) or 0
+end
+
+local function getItemMax(item)
+    local minVal = getItemMin(item)
+    local maxVal = tonumber(item.maxThreshold or item.threshold) or minVal
+    if maxVal < minVal then
+        maxVal = minVal
+    end
+    return maxVal
+end
+
+------------------------------------------------------------
+-- CONFIG SAVE / LOAD
+------------------------------------------------------------
+
+local function saveConfig()
+    local file = fs.open(CONFIG_FILE, "w")
+
+    if not file then
+        return false, "Could not open config file."
+    end
+
+    file.write(textutils.serialize(config))
+    file.close()
+
+    return true
+end
+
+local function loadConfig()
+    if not fs.exists(CONFIG_FILE) then
+        return
+    end
+
+    local file = fs.open(CONFIG_FILE, "r")
+
+    if not file then
+        return
+    end
+
+    local contents = file.readAll()
+    file.close()
+
+    local ok, data = pcall(textutils.unserialize, contents)
+
+    if ok and type(data) == "table" then
+        config = data
+    end
+
+    if type(config.items) ~= "table" then
+        config.items = {}
+    end
+
+    -- Migrate legacy v1 items that only had `threshold`
+    for _, item in ipairs(config.items) do
+        if item.minThreshold == nil then
+            item.minThreshold = tonumber(item.threshold) or 0
+        end
+        if item.maxThreshold == nil then
+            item.maxThreshold = tonumber(item.threshold) or item.minThreshold
+        end
+        if item.maxThreshold < item.minThreshold then
+            item.maxThreshold = item.minThreshold
+        end
+    end
+
+    if config.useMonitor == nil then
+        config.useMonitor = false
+    end
+
+    if config.monitorScale == nil then
+        config.monitorScale = 0.5
+    end
+
+    if config.startupEnabled == nil then
+        config.startupEnabled = false
+    end
+end
+
+loadConfig()
+
+------------------------------------------------------------
+-- EXTERNAL MONITOR SUPPORT
+------------------------------------------------------------
+
+local function findExternalMonitor()
+    if config.monitorName and peripheral.isPresent(config.monitorName) then
+        if peripheral.getType(config.monitorName) == "monitor" then
+            local m = peripheral.wrap(config.monitorName)
+            if m then
+                return m
+            end
+        end
+    end
+
+    local m = peripheral.find("monitor")
+    if m then
+        config.monitorName = peripheral.getName(m)
+        saveConfig()
+        return m
+    end
+
+    return nil
+end
+
+local function initMonitor()
+    if config.useMonitor then
+        extMonitor = findExternalMonitor()
+        if extMonitor then
+            pcall(extMonitor.setTextScale, config.monitorScale or 0.5)
+            pcall(extMonitor.clear)
+            pcall(extMonitor.setCursorPos, 1, 1)
+        end
+    else
+        if extMonitor then
+            pcall(extMonitor.clear)
+        end
+        extMonitor = nil
+    end
+end
+
+initMonitor()
+
+------------------------------------------------------------
+-- ITEM HELPERS
+------------------------------------------------------------
+
+local function makeItemFilter(item, count)
+    local filter = {}
+
+    if item.fingerprint then
+        filter.fingerprint = item.fingerprint
+    else
+        filter.name = item.name
+
+        if item.nbt then
+            filter.nbt = item.nbt
+        end
+    end
+
+    if count then
+        filter.count = count
+    end
+
+    return filter
+end
+
+local function sameItem(a, b)
+    if a.fingerprint and b.fingerprint then
+        return a.fingerprint == b.fingerprint
+    end
+
+    if a.name ~= b.name then
+        return false
+    end
+
+    return (a.nbt or "") == (b.nbt or "")
+end
+
+------------------------------------------------------------
+-- ME BRIDGE QUERIES
+------------------------------------------------------------
+
+local function getCraftableItems()
+    local ok, result, err = safeCall(bridge.listCraftableItems)
+
+    if not ok then
+        return nil, tostring(result)
+    end
+
+    if not result then
+        return nil, tostring(err or "Unknown ME Bridge error.")
+    end
+
+    return result
+end
+
+local function getItemInfo(item)
+    local filter = makeItemFilter(item)
+
+    local ok, result, err = safeCall(bridge.getItem, filter)
+
+    if not ok then
+        return nil, tostring(result)
+    end
+
+    if not result then
+        return nil, tostring(err or "Item not found.")
+    end
+
+    return result
+end
+
+local function hasAvailableCraftingCPU()
+    local ok, cpus = safeCall(bridge.getCraftingCPUs)
+    if not ok or type(cpus) ~= "table" then
+        -- If we can't query CPUs, don't block crafting attempts
+        return true, true
+    end
+
+    if #cpus == 0 then
+        return false, false
+    end
+
+    for _, cpu in ipairs(cpus) do
+        if not cpu.isBusy then
+            return true, true
+        end
+    end
+
+    return false, true
+end
+
+------------------------------------------------------------
+-- SORT ITEMS
+------------------------------------------------------------
+
+local function sortItems(items)
+    table.sort(items, function(a, b)
+        local an = tostring(a.displayName or a.name or "")
+        local bn = tostring(b.displayName or b.name or "")
+
+        return an:lower() < bn:lower()
+    end)
+end
+
+------------------------------------------------------------
+-- FIND CONFIGURED ITEM
+------------------------------------------------------------
+
+local function findConfiguredItem(item)
+    for index, configured in ipairs(config.items) do
+        if sameItem(configured, item) then
+            return index, configured
+        end
+    end
+
+    return nil
+end
+
+------------------------------------------------------------
+-- DRAW HEADER
+------------------------------------------------------------
+
+local function header(title)
+    clear()
+
+    print("========================================")
+    print("      AE2 AUTO STOCK CRAFTER v2")
+    print("========================================")
+    print(title or "")
+    print("----------------------------------------")
+end
+
+------------------------------------------------------------
+-- NUMBER INPUT
+------------------------------------------------------------
+
+local function askNumber(prompt, default)
+    flushCharEvents()
+    term.setCursorBlink(true)
+
+    while true do
+        term.write(prompt)
+
+        if default ~= nil then
+            term.write(" [" .. tostring(default) .. "]")
+        end
+
+        term.write(": ")
+
+        local input = read()
+
+        if input == "" and default ~= nil then
+            term.setCursorBlink(false)
+            return tonumber(default)
+        end
+
+        local number = tonumber(input)
+
+        if number and number >= 0 and number == math.floor(number) then
+            term.setCursorBlink(false)
+            return number
+        end
+
+        print("Please enter a whole number (0 or higher).")
+    end
+end
+
+------------------------------------------------------------
+-- CONFIGURE NEW ITEM
+------------------------------------------------------------
+
+local function configureNewItem(item)
+    header("CONFIGURE ITEM")
+
+    print("Item:     " .. tostring(item.displayName or item.name))
+    print("Registry: " .. tostring(item.name or "unknown"))
+
+    local current = tonumber(item.amount) or 0
+    print("Stored:   " .. formatNumber(current))
+    print()
+
+    local minThreshold = askNumber("Min threshold (craft below)", 64)
+    if minThreshold == nil then
+        return
+    end
+
+    print()
+
+    local maxThreshold = askNumber("Max threshold (craft up to)", math.max(minThreshold, 64))
+    if maxThreshold == nil then
+        return
+    end
+
+    if maxThreshold < minThreshold then
+        print()
+        print("Note: Max was less than Min. Setting Max = " .. formatNumber(minThreshold))
+        maxThreshold = minThreshold
+    end
+
+    local entry = {
+        name = item.name,
+        displayName = item.displayName,
+        fingerprint = item.fingerprint,
+        nbt = item.nbt,
+        minThreshold = minThreshold,
+        maxThreshold = maxThreshold,
+        threshold = minThreshold,
+        enabled = true
+    }
+
+    table.insert(config.items, entry)
+
+    local ok, err = saveConfig()
+
+    print()
+
+    if ok then
+        print("Item added!")
+        print("Crafts when < " .. formatNumber(minThreshold) .. " up to " .. formatNumber(maxThreshold))
+    else
+        print("WARNING: Could not save config.")
+        print(err or "")
+    end
+
+    pause()
+end
+
+------------------------------------------------------------
+-- ADD ITEM
+------------------------------------------------------------
+
+local function addItem()
+    header("ADD CRAFTABLE ITEM")
+    print("Loading craftable items from AE2...")
+
+    local craftables, err = getCraftableItems()
+
+    if not craftables then
+        header("ERROR")
+        print(err)
+        pause()
+        return
+    end
+
+    sortItems(craftables)
+
+    local search = ""
+    local selected = 1
+    local offset = 0
+
+    while true do
+        local filtered = {}
+
+        for _, item in ipairs(craftables) do
+            local name = tostring(item.displayName or "")
+            local registry = tostring(item.name or "")
+
+            if search == ""
+                or name:lower():find(search:lower(), 1, true)
+                or registry:lower():find(search:lower(), 1, true)
+            then
+                table.insert(filtered, item)
+            end
+        end
+
+        header("ADD CRAFTABLE ITEM")
+
+        local filterInfo = (search ~= "") and ("'" .. truncate(search, 18) .. "'") or "(all)"
+        print("Search: " .. filterInfo .. "  |  Found: " .. #filtered)
+        print("----------------------------------------")
+
+        if #filtered == 0 then
+            print("No matching craftable items.")
+            print()
+            print("S: Search  |  C: Clear search  |  Q: Back")
+
+            local _, key = os.pullEvent("key")
+
+            if key == keys.q or key == keys.escape then
+                flushCharEvents()
+                return
+            elseif key == keys.c then
+                flushCharEvents()
+                search = ""
+                selected = 1
+                offset = 0
+            elseif key == keys.s then
+                flushCharEvents()
+                header("SEARCH CRAFTABLE ITEMS")
+                print("Leave empty to show all items.")
+                print()
+                term.write("Search: ")
+                term.setCursorBlink(true)
+                local newSearch = read()
+                term.setCursorBlink(false)
+                search = newSearch or ""
+                selected = 1
+                offset = 0
+            end
+        else
+            local pageSize = MENU_ITEMS_PER_PAGE
+
+            if selected > #filtered then
+                selected = #filtered
+            elseif selected < 1 then
+                selected = 1
+            end
+
+            -- Keep selected item within visible window
+            if selected <= offset then
+                offset = selected - 1
+            elseif selected > offset + pageSize then
+                offset = selected - pageSize
+            end
+
+            local maxOffset = math.max(0, #filtered - pageSize)
+            if offset > maxOffset then
+                offset = maxOffset
+            end
+
+            local visibleCount = math.min(pageSize, #filtered - offset)
+
+            for i = 1, visibleCount do
+                local index = offset + i
+                local item = filtered[index]
+
+                if item then
+                    local prefix = (index == selected) and "> " or "  "
+                    local configuredMark = findConfiguredItem(item) and "* " or ""
+                    local amountStr = "(" .. formatNumber(item.amount or 0) .. ")"
+                    local maxNameLen = math.max(10, w - #prefix - #configuredMark - #amountStr - 2)
+                    local displayName = truncate(item.displayName or item.name, maxNameLen)
+
+                    print(prefix .. configuredMark .. displayName .. " " .. amountStr)
+                end
+            end
+
+            -- Pad remaining lines so footer stays fixed
+            for _ = visibleCount + 1, pageSize do
+                print()
+            end
+
+            local currentPage = math.floor((selected - 1) / pageSize) + 1
+            local totalPages = math.max(1, math.ceil(#filtered / pageSize))
+
+            print("----------------------------------------")
+            print(string.format("Item %d/%d (Page %d/%d) | PgUp/PgDn", selected, #filtered, currentPage, totalPages))
+            term.write("Enter:Select  S:Search  C:Clear  Q:Back")
+
+            local _, key = os.pullEvent("key")
+
+            if key == keys.up then
+                selected = selected - 1
+                if selected < 1 then
+                    selected = #filtered
+                end
+
+            elseif key == keys.down then
+                selected = selected + 1
+                if selected > #filtered then
+                    selected = 1
+                end
+
+            elseif key == keys.pageUp then
+                selected = math.max(1, selected - pageSize)
+                offset = math.max(0, offset - pageSize)
+
+            elseif key == keys.pageDown then
+                selected = math.min(#filtered, selected + pageSize)
+                offset = math.min(maxOffset, offset + pageSize)
+
+            elseif key == keys.home then
+                selected = 1
+                offset = 0
+
+            elseif key == keys["end"] then
+                selected = #filtered
+
+            elseif key == keys.enter then
+                flushCharEvents()
+                local item = filtered[selected]
+
+                if item then
+                    local existingIndex, existingItem = findConfiguredItem(item)
+
+                    if existingIndex then
+                        header("ALREADY CONFIGURED")
+                        print(item.displayName or item.name)
+                        print()
+                        print("Already in list: Min " ..
+                            formatNumber(getItemMin(existingItem)) ..
+                            " / Max " .. formatNumber(getItemMax(existingItem)))
+                        pause()
+                    else
+                        configureNewItem(item)
+                        -- Refresh craftable item counts after returning
+                        local updated = getCraftableItems()
+                        if updated then
+                            craftables = updated
+                            sortItems(craftables)
+                        end
+                    end
+                end
+
+            elseif key == keys.s then
+                flushCharEvents()
+                header("SEARCH CRAFTABLE ITEMS")
+                print("Current search: " .. (search ~= "" and search or "(none)"))
+                print("Leave empty to show all items.")
+                print()
+                term.write("Search: ")
+                term.setCursorBlink(true)
+                local newSearch = read()
+                term.setCursorBlink(false)
+                search = newSearch or ""
+                selected = 1
+                offset = 0
+
+            elseif key == keys.c then
+                flushCharEvents()
+                search = ""
+                selected = 1
+                offset = 0
+
+            elseif key == keys.q or key == keys.escape then
+                flushCharEvents()
+                return
+            end
+        end
+    end
+end
+
+------------------------------------------------------------
+-- REMOVE ITEM
+------------------------------------------------------------
+
+local function removeItem()
+    if #config.items == 0 then
+        header("REMOVE ITEM")
+        print("There are no configured items.")
+        pause()
+        return
+    end
+
+    local selected = 1
+    local offset = 0
+
+    while true do
+        header("REMOVE ITEM")
+
+        local pageSize = MENU_ITEMS_PER_PAGE
+
+        if selected > #config.items then
+            selected = #config.items
+        elseif selected < 1 then
+            selected = 1
+        end
+
+        if selected <= offset then
+            offset = selected - 1
+        elseif selected > offset + pageSize then
+            offset = selected - pageSize
+        end
+
+        local maxOffset = math.max(0, #config.items - pageSize)
+        if offset > maxOffset then
+            offset = maxOffset
+        end
+
+        local visibleCount = math.min(pageSize, #config.items - offset)
+
+        for i = 1, visibleCount do
+            local index = offset + i
+            local item = config.items[index]
+
+            if item then
+                local prefix = (index == selected) and "> " or "  "
+                local rangeStr = "[" ..
+                    formatNumber(getItemMin(item)) .. "-" ..
+                    formatNumber(getItemMax(item)) .. "]"
+                local maxNameLen = math.max(10, w - #prefix - #rangeStr - 2)
+
+                print(
+                    prefix ..
+                    truncate(item.displayName or item.name, maxNameLen) ..
+                    " " .. rangeStr
+                )
+            end
+        end
+
+        for _ = visibleCount + 1, pageSize do
+            print()
+        end
+
+        local currentPage = math.floor((selected - 1) / pageSize) + 1
+        local totalPages = math.max(1, math.ceil(#config.items / pageSize))
+
+        print("----------------------------------------")
+        print(string.format("Item %d/%d (Page %d/%d) | PgUp/PgDn", selected, #config.items, currentPage, totalPages))
+        term.write("Enter: Remove  |  Q/Esc: Back")
+
+        local _, key = os.pullEvent("key")
+
+        if key == keys.up then
+            selected = selected - 1
+            if selected < 1 then
+                selected = #config.items
+            end
+
+        elseif key == keys.down then
+            selected = selected + 1
+            if selected > #config.items then
+                selected = 1
+            end
+
+        elseif key == keys.pageUp then
+            selected = math.max(1, selected - pageSize)
+            offset = math.max(0, offset - pageSize)
+
+        elseif key == keys.pageDown then
+            selected = math.min(#config.items, selected + pageSize)
+            offset = math.min(maxOffset, offset + pageSize)
+
+        elseif key == keys.enter then
+            flushCharEvents()
+            local item = config.items[selected]
+
+            header("REMOVE ITEM")
+            print("Remove " .. (item.displayName or item.name) .. "?")
+            print()
+            print("Press Y to confirm.")
+            print("Press any other key to cancel.")
+
+            local _, confirm = os.pullEvent("key")
+            flushCharEvents()
+
+            if confirm == keys.y then
+                table.remove(config.items, selected)
+                saveConfig()
+
+                if selected > #config.items then
+                    selected = math.max(1, #config.items)
+                end
+
+                if #config.items == 0 then
+                    return
+                end
+            end
+
+        elseif key == keys.q or key == keys.escape then
+            flushCharEvents()
+            return
+        end
+    end
+end
+
+------------------------------------------------------------
+-- EDIT ITEM
+------------------------------------------------------------
+
+local function editItem()
+    if #config.items == 0 then
+        header("EDIT ITEM")
+        print("There are no configured items.")
+        pause()
+        return
+    end
+
+    local selected = 1
+    local offset = 0
+
+    while true do
+        header("EDIT ITEM")
+
+        local pageSize = MENU_ITEMS_PER_PAGE
+
+        if selected > #config.items then
+            selected = #config.items
+        elseif selected < 1 then
+            selected = 1
+        end
+
+        if selected <= offset then
+            offset = selected - 1
+        elseif selected > offset + pageSize then
+            offset = selected - pageSize
+        end
+
+        local maxOffset = math.max(0, #config.items - pageSize)
+        if offset > maxOffset then
+            offset = maxOffset
+        end
+
+        local visibleCount = math.min(pageSize, #config.items - offset)
+
+        for i = 1, visibleCount do
+            local index = offset + i
+            local item = config.items[index]
+
+            if item then
+                local prefix = (index == selected) and "> " or "  "
+                local state = (item.enabled == false) and "OFF" or "ON"
+                local suffix = " [" ..
+                    formatNumber(getItemMin(item)) .. "-" ..
+                    formatNumber(getItemMax(item)) .. "] " .. state
+                local maxNameLen = math.max(10, w - #prefix - #suffix - 1)
+
+                print(
+                    prefix ..
+                    truncate(item.displayName or item.name, maxNameLen) ..
+                    suffix
+                )
+            end
+        end
+
+        for _ = visibleCount + 1, pageSize do
+            print()
+        end
+
+        local currentPage = math.floor((selected - 1) / pageSize) + 1
+        local totalPages = math.max(1, math.ceil(#config.items / pageSize))
+
+        print("----------------------------------------")
+        print(string.format("Item %d/%d (Page %d/%d) | PgUp/PgDn", selected, #config.items, currentPage, totalPages))
+        term.write("Enter: Edit  |  T: Toggle  |  Q/Esc: Back")
+
+        local _, key = os.pullEvent("key")
+
+        if key == keys.up then
+            selected = selected - 1
+            if selected < 1 then
+                selected = #config.items
+            end
+
+        elseif key == keys.down then
+            selected = selected + 1
+            if selected > #config.items then
+                selected = 1
+            end
+
+        elseif key == keys.pageUp then
+            selected = math.max(1, selected - pageSize)
+            offset = math.max(0, offset - pageSize)
+
+        elseif key == keys.pageDown then
+            selected = math.min(#config.items, selected + pageSize)
+            offset = math.min(maxOffset, offset + pageSize)
+
+        elseif key == keys.t then
+            flushCharEvents()
+            local item = config.items[selected]
+            if item then
+                item.enabled = (item.enabled == false)
+                saveConfig()
+            end
+
+        elseif key == keys.enter then
+            flushCharEvents()
+            local item = config.items[selected]
+
+            header("EDIT ITEM")
+
+            print("Item: " .. (item.displayName or item.name))
+            print("Current Min: " .. formatNumber(getItemMin(item)))
+            print("Current Max: " .. formatNumber(getItemMax(item)))
+            print()
+
+            local newMin = askNumber("New minimum threshold", getItemMin(item))
+            print()
+            local newMax = askNumber("New maximum threshold", math.max(newMin, getItemMax(item)))
+
+            if newMax < newMin then
+                print()
+                print("Note: Max < Min. Setting Max = " .. formatNumber(newMin))
+                newMax = newMin
+            end
+
+            item.minThreshold = newMin
+            item.maxThreshold = newMax
+            item.threshold = newMin
+
+            print()
+            print("Enabled: " .. (item.enabled == false and "NO" or "YES"))
+            print("Press E to toggle enabled status, or Enter to keep.")
+
+            local _, editKey = os.pullEvent("key")
+            flushCharEvents()
+
+            if editKey == keys.e then
+                item.enabled = (item.enabled == false)
+            end
+
+            saveConfig()
+
+        elseif key == keys.q or key == keys.escape then
+            flushCharEvents()
+            return
+        end
+    end
+end
+
+------------------------------------------------------------
+-- GET CURRENT STATUS & CRAFTING
+------------------------------------------------------------
+
+local function getStatus(item)
+    local info, err = getItemInfo(item)
+
+    if not info then
+        local filter = makeItemFilter(item)
+        local okCraftable, isCraftable = safeCall(bridge.isItemCraftable, filter)
+        local okCrafting, isCrafting = safeCall(bridge.isItemCrafting, filter)
+
+        if okCraftable and isCraftable then
+            return {
+                amount = 0,
+                craftable = true,
+                crafting = (okCrafting and isCrafting == true) or false,
+                error = nil
+            }
+        end
+
+        return {
+            amount = 0,
+            craftable = false,
+            crafting = false,
+            error = err
+        }
+    end
+
+    local filter = makeItemFilter(item)
+    local okCrafting, crafting = safeCall(bridge.isItemCrafting, filter)
+    if not okCrafting then
+        crafting = false
+    end
+
+    local isCraftable = info.isCraftable == true
+    if not isCraftable then
+        local okCraft, craftCheck = safeCall(bridge.isItemCraftable, filter)
+        if okCraft and craftCheck == true then
+            isCraftable = true
+        end
+    end
+
+    return {
+        amount = tonumber(info.amount) or 0,
+        craftable = isCraftable,
+        crafting = crafting == true,
+        error = nil
+    }
+end
+
+local function tryCraft(item, amount, prevAmount)
+    -- First check if there is at least one free crafting CPU
+    local cpuFree, hasAnyCpu = hasAvailableCraftingCPU()
+    if not hasAnyCpu then
+        return false, "No Crafting CPU in network", "no_cpu"
+    elseif not cpuFree then
+        return false, "All Crafting CPUs busy", "cpu_busy"
+    end
+
+    local filter = makeItemFilter(item, amount)
+
+    local ok, success, err = safeCall(bridge.craftItem, filter)
+
+    if not ok then
+        return false, tostring(success), "craft_failed"
+    end
+
+    if not success then
+        return false, tostring(err or "Crafting request failed."), "craft_failed"
+    end
+
+    -- In Advanced Peripherals 0.7 on 1.20.1, bridge.craftItem(filter) returns true
+    -- immediately when calculation starts, and AE2 only submits the job if
+    -- job.simulation() is false (all ingredients available).
+    -- Wait briefly for calculation to finish and verify whether the job actually
+    -- started on a CPU or already completed instantaneously.
+    sleep(CRAFT_VERIFY_DELAY)
+
+    local okCrafting, isNowCrafting = safeCall(bridge.isItemCrafting, makeItemFilter(item))
+    if okCrafting and isNowCrafting == true then
+        return true, nil, nil
+    end
+
+    -- Check if the craft completed very quickly (stock increased)
+    local afterInfo = getItemInfo(item)
+    local afterAmount = afterInfo and (tonumber(afterInfo.amount) or 0) or 0
+    if afterAmount > (prevAmount or 0) then
+        return true, nil, nil
+    end
+
+    -- Re-check CPUs in case another job took the last CPU
+    local stillFree = hasAvailableCraftingCPU()
+    if not stillFree then
+        return false, "All Crafting CPUs busy", "cpu_busy"
+    end
+
+    -- Calculation finished in simulation mode -> missing ingredients or resources
+    return false, "Missing ingredients / resources", "missing_ingredients"
+end
+
+------------------------------------------------------------
+-- SORT MONITOR ENTRIES BY PRIORITY
+------------------------------------------------------------
+
+local function getSortedMonitorIndices(statuses)
+    local sortedIndices = {}
+
+    for index, item in ipairs(config.items) do
+        if item.enabled ~= false and statuses[index] then
+            table.insert(sortedIndices, index)
+        end
+    end
+
+    -- Priority order:
+    -- 1. Currently crafting / just requested
+    -- 2. Missing ingredients / errors / waiting for CPU
+    -- 3. Low stock (below minThreshold)
+    -- 4. Stocked (OK)
+    local function getPriority(status, item)
+        if status.crafting or status.justStarted then
+            return 1
+        elseif status.error then
+            return 2
+        elseif status.amount < getItemMin(item) then
+            return 3
+        else
+            return 4
+        end
+    end
+
+    table.sort(sortedIndices, function(a, b)
+        local itemA = config.items[a]
+        local itemB = config.items[b]
+        local pa = getPriority(statuses[a], itemA)
+        local pb = getPriority(statuses[b], itemB)
+
+        if pa ~= pb then
+            return pa < pb
+        end
+
+        local nameA = tostring(itemA.displayName or itemA.name or ""):lower()
+        local nameB = tostring(itemB.displayName or itemB.name or ""):lower()
+        return nameA < nameB
+    end)
+
+    return sortedIndices
+end
+
+local function getItemStateLabel(status, item)
+    if status.crafting then
+        return "CRAFTING", colors.cyan
+    elseif status.justStarted then
+        return "CRAFTING (" .. formatNumber(status.requested or 0) .. ")", colors.cyan
+    elseif status.error then
+        if status.errorType == "missing_ingredients" then
+            return "MISSING ITEMS", colors.red
+        elseif status.errorType == "cpu_busy" then
+            return "WAITING CPU", colors.orange
+        elseif status.errorType == "no_cpu" then
+            return "NO CPU", colors.red
+        else
+            return "CRAFT FAILED", colors.red
+        end
+    elseif not status.craftable then
+        return "NO PATTERN", colors.red
+    elseif status.amount < getItemMin(item) then
+        return "LOW STOCK", colors.yellow
+    else
+        return "OK", colors.lime
+    end
+end
+
+------------------------------------------------------------
+-- EXTERNAL MONITOR RENDERING
+------------------------------------------------------------
+
+local function drawExternalMonitor(statuses, sortedIndices, extPage)
+    if not config.useMonitor then
+        return 1
+    end
+
+    -- Re-detect monitor if needed
+    if not extMonitor or not peripheral.isPresent(config.monitorName or "") then
+        extMonitor = findExternalMonitor()
+        if extMonitor then
+            pcall(extMonitor.setTextScale, config.monitorScale or 0.5)
+        end
+    end
+
+    if not extMonitor then
+        return 1
+    end
+
+    local okSize, mw, mh = pcall(extMonitor.getSize)
+    if not okSize or not mw or not mh then
+        extMonitor = nil
+        return 1
+    end
+
+    local isColor = extMonitor.isColor and extMonitor.isColor()
+
+    local function setFg(col)
+        if isColor and col then
+            extMonitor.setTextColor(col)
+        end
+    end
+
+    extMonitor.setBackgroundColor(colors.black)
+    setFg(colors.white)
+    extMonitor.clear()
+
+    -- Header
+    setFg(colors.yellow)
+    extMonitor.setCursorPos(1, 1)
+    extMonitor.write(truncate("AE2 AUTOCRAFTER", mw))
+
+    if #sortedIndices == 0 then
+        setFg(colors.lightGray)
+        extMonitor.setCursorPos(1, 3)
+        extMonitor.write(truncate("No active items configured.", mw))
+        setFg(colors.white)
+        return 1
+    end
+
+    -- Determine layout based on monitor height & width
+    -- Compact 1-line row if wide enough (>= 36 cols), otherwise 2-line row
+    local linesPerItem = (mw >= 38) and 1 or 2
+    local headerLines = 2
+    local footerLines = 1
+    local availLines = math.max(linesPerItem, mh - headerLines - footerLines)
+    local itemsPerPage = math.max(1, math.floor(availLines / linesPerItem))
+    local totalPages = math.max(1, math.ceil(#sortedIndices / itemsPerPage))
+
+    if extPage > totalPages then
+        extPage = 1
+    elseif extPage < 1 then
+        extPage = 1
+    end
+
+    -- Count active crafts and issues for summary bar
+    local craftingCount = 0
+    local issueCount = 0
+    for _, idx in ipairs(sortedIndices) do
+        local st = statuses[idx]
+        if st then
+            if st.crafting or st.justStarted then
+                craftingCount = craftingCount + 1
+            elseif st.error or not st.craftable then
+                issueCount = issueCount + 1
+            end
+        end
+    end
+
+    setFg(colors.lightGray)
+    extMonitor.setCursorPos(1, 2)
+    local summary = string.format("Craft:%d Err:%d Tot:%d", craftingCount, issueCount, #sortedIndices)
+    extMonitor.write(truncate(summary, mw))
+
+    local startIdx = (extPage - 1) * itemsPerPage + 1
+    local endIdx = math.min(#sortedIndices, startIdx + itemsPerPage - 1)
+
+    local y = 3
+    for i = startIdx, endIdx do
+        local idx = sortedIndices[i]
+        local item = config.items[idx]
+        local status = statuses[idx]
+
+        if item and status and y <= (mh - footerLines) then
+            local stateLabel, stateColor = getItemStateLabel(status, item)
+            local minT = formatNumber(getItemMin(item))
+            local maxT = formatNumber(getItemMax(item))
+            local amt = formatNumber(status.amount)
+            local stockStr = amt .. "/" .. minT .. "-" .. maxT
+
+            if linesPerItem == 1 then
+                local stateField = "[" .. stateLabel .. "]"
+                local nameWidth = math.max(6, mw - #stockStr - #stateField - 2)
+                local nameStr = padRight(truncate(item.displayName or item.name, nameWidth), nameWidth)
+
+                extMonitor.setCursorPos(1, y)
+                setFg(colors.white)
+                extMonitor.write(nameStr .. " ")
+                setFg(colors.lightGray)
+                extMonitor.write(stockStr .. " ")
+                setFg(stateColor)
+                extMonitor.write(stateField)
+                y = y + 1
+            else
+                extMonitor.setCursorPos(1, y)
+                setFg(colors.white)
+                extMonitor.write(truncate(item.displayName or item.name, mw))
+
+                if y + 1 <= (mh - footerLines) then
+                    extMonitor.setCursorPos(1, y + 1)
+                    setFg(colors.lightGray)
+                    extMonitor.write(truncate(stockStr .. " ", mw))
+                    local curX = math.min(mw, #stockStr + 2)
+                    extMonitor.setCursorPos(curX, y + 1)
+                    setFg(stateColor)
+                    extMonitor.write(truncate("[" .. stateLabel .. "]", mw - curX + 1))
+                end
+                y = y + 2
+            end
+        end
+    end
+
+    -- Footer with page indicator
+    extMonitor.setCursorPos(1, mh)
+    setFg(colors.gray)
+    extMonitor.write(truncate(string.format("Page %d/%d", extPage, totalPages), mw))
+    setFg(colors.white)
+
+    return totalPages
+end
+
+------------------------------------------------------------
+-- TERMINAL MONITOR DISPLAY
+------------------------------------------------------------
+
+local function drawMonitorDisplay(statuses, sortedIndices, offset, extPage)
+    header("LIVE MONITOR")
+
+    local totalPagesExt = drawExternalMonitor(statuses, sortedIndices, extPage)
+
+    if #config.items == 0 then
+        print()
+        print("No items configured.")
+        print()
+        print("Press Q to return to menu.")
+        return 0, totalPagesExt
+    end
+
+    if #sortedIndices == 0 then
+        print()
+        print("All configured items are disabled.")
+        print()
+        print("Press Q to return to menu.")
+        return 0, totalPagesExt
+    end
+
+    local pageSize = TERM_MONITOR_ITEMS_PER_PAGE
+    local maxOffset = math.max(0, #sortedIndices - pageSize)
+
+    if offset > maxOffset then
+        offset = maxOffset
+    elseif offset < 0 then
+        offset = 0
+    end
+
+    local visibleCount = math.min(pageSize, #sortedIndices - offset)
+
+    for i = 1, visibleCount do
+        local idx = sortedIndices[offset + i]
+        local item = config.items[idx]
+        local status = statuses[idx]
+
+        if item and status then
+            local stateLabel, stateColor = getItemStateLabel(status, item)
+            local amount = formatNumber(status.amount)
+            local minThresh = formatNumber(getItemMin(item))
+            local maxThresh = formatNumber(getItemMax(item))
+            local stockInfo = amount .. " (Min:" .. minThresh .. " Max:" .. maxThresh .. ")"
+
+            -- Line 1: Item name + stock / thresholds
+            local nameMax = math.max(10, w - #stockInfo - 1)
+            print(padRight(truncate(item.displayName or item.name, nameMax), nameMax) .. " " .. stockInfo)
+
+            -- Line 2: Status + Error message if any
+            if term.isColor and term.isColor() and stateColor then
+                term.setTextColor(stateColor)
+            end
+
+            local detail = "  [" .. stateLabel .. "]"
+            if status.error then
+                detail = detail .. " " .. status.error
+            elseif status.justStarted and status.requested then
+                detail = detail .. " (+" .. formatNumber(status.requested) .. ")"
+            elseif status.crafting then
+                detail = detail .. " In progress..."
+            end
+            print(truncate(detail, w))
+
+            if term.isColor and term.isColor() then
+                term.setTextColor(colors.white)
+            end
+
+            -- Blank separator line (3 lines per item)
+            print()
+        end
+    end
+
+    local currentPage = math.floor(offset / pageSize) + 1
+    local totalPages = math.max(1, math.ceil(#sortedIndices / pageSize))
+
+    print("----------------------------------------")
+    print(string.format("Showing %d-%d of %d (Page %d/%d)",
+        offset + 1, offset + visibleCount, #sortedIndices, currentPage, totalPages))
+    term.write("Up/Dn/PgUp/PgDn: Scroll | R: Refresh | Q: Menu")
+
+    return maxOffset, totalPagesExt
+end
+
+------------------------------------------------------------
+-- MONITORING LOOP
+------------------------------------------------------------
+
+local function pollAllItems(lastFailures)
+    local statuses = {}
+
+    for index, item in ipairs(config.items) do
+        if item.enabled ~= false then
+            local status = getStatus(item)
+            statuses[index] = status
+
+            local minThresh = getItemMin(item)
+            local maxThresh = getItemMax(item)
+
+            if status.crafting then
+                -- Currently crafting: clear any previous failure record
+                lastFailures[index] = nil
+            elseif status.amount >= minThresh then
+                -- Stock is healthy: clear any previous failure record
+                lastFailures[index] = nil
+            elseif status.error == nil and status.craftable and not status.crafting then
+                local amountToCraft = maxThresh - status.amount
+
+                if amountToCraft > 0 then
+                    local success, err, errType = tryCraft(item, amountToCraft, status.amount)
+
+                    status.requested = amountToCraft
+
+                    if success then
+                        status.justStarted = true
+                        status.crafting = true
+                        lastFailures[index] = nil
+                    else
+                        status.error = err
+                        status.errorType = errType or "craft_failed"
+                        lastFailures[index] = {
+                            error = status.error,
+                            errorType = status.errorType
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    return statuses
+end
+
+local function runMonitor()
+    local monitorOffset = 0
+    local extPage = 1
+    local lastFailures = {}
+
+    while true do
+        local statuses = pollAllItems(lastFailures)
+        local sortedIndices = getSortedMonitorIndices(statuses)
+        local maxOffset, totalPagesExt = drawMonitorDisplay(statuses, sortedIndices, monitorOffset, extPage)
+
+        local timer = os.startTimer(CHECK_INTERVAL)
+
+        while true do
+            local event, p1 = os.pullEvent()
+
+            if event == "key" then
+                if p1 == keys.q or p1 == keys.escape then
+                    flushCharEvents()
+                    return
+                elseif p1 == keys.r then
+                    flushCharEvents()
+                    break
+                elseif p1 == keys.up then
+                    if monitorOffset > 0 then
+                        monitorOffset = monitorOffset - 1
+                        maxOffset, totalPagesExt = drawMonitorDisplay(statuses, sortedIndices, monitorOffset, extPage)
+                    end
+                elseif p1 == keys.down then
+                    if monitorOffset < maxOffset then
+                        monitorOffset = monitorOffset + 1
+                        maxOffset, totalPagesExt = drawMonitorDisplay(statuses, sortedIndices, monitorOffset, extPage)
+                    end
+                elseif p1 == keys.pageUp then
+                    monitorOffset = math.max(0, monitorOffset - TERM_MONITOR_ITEMS_PER_PAGE)
+                    maxOffset, totalPagesExt = drawMonitorDisplay(statuses, sortedIndices, monitorOffset, extPage)
+                elseif p1 == keys.pageDown then
+                    monitorOffset = math.min(maxOffset, monitorOffset + TERM_MONITOR_ITEMS_PER_PAGE)
+                    maxOffset, totalPagesExt = drawMonitorDisplay(statuses, sortedIndices, monitorOffset, extPage)
+                end
+
+            elseif event == "timer" and p1 == timer then
+                -- Advance external monitor page on each refresh cycle
+                if totalPagesExt and totalPagesExt > 1 then
+                    extPage = (extPage % totalPagesExt) + 1
+                else
+                    extPage = 1
+                end
+                break
+            end
+        end
+    end
+end
+
+------------------------------------------------------------
+-- SETTINGS MENU
+------------------------------------------------------------
+
+local function updateStartupScript(enable)
+    if enable then
+        local programPath = shell.getRunningProgram()
+        local file = fs.open(STARTUP_FILE, "w")
+        if not file then
+            return false, "Could not open /" .. STARTUP_FILE .. " for writing."
+        end
+        file.write("-- AE2 Auto Stock Crafter v2 Startup\n")
+        file.write(string.format("shell.run(%q, \"monitor\")\n", "/" .. programPath))
+        file.close()
+        config.startupEnabled = true
+        saveConfig()
+        return true
+    else
+        if fs.exists(STARTUP_FILE) then
+            fs.delete(STARTUP_FILE)
+        end
+        config.startupEnabled = false
+        saveConfig()
+        return true
+    end
+end
+
+local function settingsMenu()
+    local selected = 1
+
+    while true do
+        header("SETTINGS")
+
+        local monStatus = config.useMonitor and "ENABLED" or "DISABLED"
+        local monDevice = config.monitorName or "None"
+        local startupStatus = config.startupEnabled and "ENABLED" or "DISABLED"
+
+        local options = {
+            "External Monitor: " .. monStatus,
+            "Detect / Select Monitor (" .. monDevice .. ")",
+            "Run on Startup: " .. startupStatus,
+            "Back to Main Menu"
+        }
+
+        for i, option in ipairs(options) do
+            if i == selected then
+                print("> " .. option)
+            else
+                print("  " .. option)
+            end
+        end
+
+        print()
+        print("----------------------------------------")
+        if config.useMonitor then
+            if extMonitor then
+                print("Connected monitor: " .. tostring(config.monitorName))
+            else
+                print("Monitor enabled, but no monitor found.")
+            end
+        end
+        print("Up/Down: Select  |  Enter: Toggle  |  Q: Back")
+
+        local _, key = os.pullEvent("key")
+
+        if key == keys.up then
+            selected = selected - 1
+            if selected < 1 then
+                selected = #options
+            end
+
+        elseif key == keys.down then
+            selected = selected + 1
+            if selected > #options then
+                selected = 1
+            end
+
+        elseif key == keys.enter then
+            flushCharEvents()
+
+            if selected == 1 then
+                config.useMonitor = not config.useMonitor
+                saveConfig()
+                initMonitor()
+
+                header("EXTERNAL MONITOR")
+                if config.useMonitor then
+                    print("External monitor support ENABLED.")
+                    print()
+                    if extMonitor then
+                        print("Connected to: " .. tostring(config.monitorName))
+                    else
+                        print("No monitor currently attached.")
+                        print("Attach a monitor and it will be")
+                        print("detected automatically.")
+                    end
+                else
+                    print("External monitor support DISABLED.")
+                end
+                pause()
+
+            elseif selected == 2 then
+                header("DETECT MONITOR")
+                local found = peripheral.find("monitor")
+                if found then
+                    config.monitorName = peripheral.getName(found)
+                    config.useMonitor = true
+                    saveConfig()
+                    initMonitor()
+                    print("Monitor detected and enabled:")
+                    print("  " .. tostring(config.monitorName))
+                else
+                    extMonitor = nil
+                    print("No ComputerCraft monitor found.")
+                    print("Make sure a monitor is attached")
+                    print("directly or via wired modem.")
+                end
+                pause()
+
+            elseif selected == 3 then
+                local targetState = not config.startupEnabled
+                local ok, err = updateStartupScript(targetState)
+
+                header("RUN ON STARTUP")
+                if not ok then
+                    print("ERROR: " .. tostring(err))
+                elseif config.startupEnabled then
+                    print("Startup script INSTALLED (/startup.lua).")
+                    print()
+                    print("The autocrafter will automatically")
+                    print("start monitoring when the computer")
+                    print("boots up.")
+                else
+                    print("Startup script REMOVED.")
+                    print()
+                    print("The program will no longer start")
+                    print("automatically on boot.")
+                end
+                pause()
+
+            elseif selected == 4 then
+                return
+            end
+
+        elseif key == keys.q or key == keys.escape then
+            flushCharEvents()
+            return
+        end
+    end
+end
+
+------------------------------------------------------------
+-- MAIN MENU
+------------------------------------------------------------
+
+local function mainMenu()
+    local selected = 1
+
+    while true do
+        header("MAIN MENU")
+
+        local options = {
+            "Start monitoring",
+            "Add craftable item",
+            "Edit configured items",
+            "Remove configured item",
+            "Settings",
+            "Exit"
+        }
+
+        for i, option in ipairs(options) do
+            if i == selected then
+                print("> " .. option)
+            else
+                print("  " .. option)
+            end
+        end
+
+        print()
+        print("Configured items: " .. #config.items)
+        print("External monitor: " ..
+            (config.useMonitor and (extMonitor and config.monitorName or "Searching...") or "OFF"))
+        print("Run at startup:   " .. (config.startupEnabled and "ON" or "OFF"))
+
+        local _, key = os.pullEvent("key")
+
+        if key == keys.up then
+            selected = selected - 1
+            if selected < 1 then
+                selected = #options
+            end
+
+        elseif key == keys.down then
+            selected = selected + 1
+            if selected > #options then
+                selected = 1
+            end
+
+        elseif key == keys.enter then
+            flushCharEvents()
+
+            if selected == 1 then
+                runMonitor()
+
+            elseif selected == 2 then
+                addItem()
+
+            elseif selected == 3 then
+                editItem()
+
+            elseif selected == 4 then
+                removeItem()
+
+            elseif selected == 5 then
+                settingsMenu()
+
+            elseif selected == 6 then
+                clear()
+                print("Goodbye.")
+                return
+            end
+
+        elseif key == keys.q then
+            flushCharEvents()
+            clear()
+            return
+        end
+    end
+end
+
+------------------------------------------------------------
+-- START
+------------------------------------------------------------
+
+local args = { ... }
+
+clear()
+
+print("AE2 Auto Stock Crafter v2")
+print()
+print("ME Bridge detected.")
+print("Configured items: " .. #config.items)
+
+-- Auto-start monitoring if launched from startup script or with "monitor" arg,
+-- or if startupEnabled is set and items are configured.
+if args[1] == "monitor" or (config.startupEnabled and #config.items > 0) then
+    print()
+    print("Auto-starting live monitor...")
+    sleep(0.5)
+    runMonitor()
+end
+
+mainMenu()

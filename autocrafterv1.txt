@@ -1,0 +1,1111 @@
+--[[
+    AE2 Auto Stock Crafter
+    For CC:Tweaked + Advanced Peripherals 0.7
+    Minecraft 1.20.1 / Monifactory
+
+    Requires:
+        - ComputerCraft / CC:Tweaked
+        - Advanced Peripherals
+        - AE2
+        - Advanced Peripherals ME Bridge
+
+    The program automatically maintains configured amounts of items
+    in the AE2 system.
+
+    Configuration is saved to:
+        /autocrafter.cfg
+
+    Controls:
+        Main menu:
+            Up/Down  - Select
+            Enter    - Activate
+            Q        - Quit
+
+        Live monitor:
+            Q        - Return to menu
+            R        - Refresh
+
+        Item selector:
+            Up/Down  - Select
+            PageUp/Down - Scroll
+            Enter    - Select
+            Q/Esc    - Back
+]]
+
+------------------------------------------------------------
+-- CONFIG
+------------------------------------------------------------
+
+local CONFIG_FILE = "autocrafter.cfg"
+
+-- How often the ME system is checked while monitoring.
+local CHECK_INTERVAL = 5
+
+-- Number of items shown in lists.
+local ITEMS_PER_PAGE = 12
+
+
+------------------------------------------------------------
+-- TERMINAL SETUP
+------------------------------------------------------------
+
+term.setCursorBlink(false)
+
+local w, h = term.getSize()
+
+
+------------------------------------------------------------
+-- BRIDGE
+------------------------------------------------------------
+
+local bridge = peripheral.find("meBridge")
+
+if not bridge then
+    term.clear()
+    term.setCursorPos(1, 1)
+
+    print("ERROR")
+    print()
+    print("No ME Bridge found.")
+    print()
+    print("Make sure:")
+    print("  1. The Advanced Peripherals")
+    print("     ME Bridge is connected.")
+    print("  2. The bridge is connected")
+    print("     to your AE2 network.")
+    print("  3. The computer can see it.")
+    print()
+    print("Expected peripheral:")
+    print("  meBridge")
+    print()
+    print("Press any key to exit.")
+
+    os.pullEvent("key")
+    return
+end
+
+
+------------------------------------------------------------
+-- CONFIGURATION
+------------------------------------------------------------
+
+local config = {
+    items = {}
+}
+
+
+------------------------------------------------------------
+-- UTILITY FUNCTIONS
+------------------------------------------------------------
+
+local function clear()
+    term.clear()
+    term.setCursorPos(1, 1)
+end
+
+
+local function centerText(y, text)
+    local x = math.floor((w - #text) / 2) + 1
+
+    if x < 1 then
+        x = 1
+    end
+
+    term.setCursorPos(x, y)
+    term.write(text)
+end
+
+
+local function pause(message)
+    print()
+    print(message or "Press any key to continue...")
+    os.pullEvent("key")
+end
+
+
+local function formatNumber(n)
+    n = tonumber(n) or 0
+
+    local str = tostring(math.floor(n))
+
+    while true do
+        local newStr, count = str:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+
+        str = newStr
+
+        if count == 0 then
+            break
+        end
+    end
+
+    return str
+end
+
+
+local function truncate(text, length)
+    text = tostring(text or "")
+
+    if #text <= length then
+        return text
+    end
+
+    return text:sub(1, length - 3) .. "..."
+end
+
+
+local function safeCall(func, ...)
+    local args = {...}
+
+    local ok, a, b, c, d = pcall(function()
+        return func(table.unpack(args))
+    end)
+
+    if not ok then
+        return false, a
+    end
+
+    return true, a, b, c, d
+end
+
+
+------------------------------------------------------------
+-- CONFIG SAVE / LOAD
+------------------------------------------------------------
+
+local function saveConfig()
+    local file = fs.open(CONFIG_FILE, "w")
+
+    if not file then
+        return false, "Could not open config file."
+    end
+
+    file.write(textutils.serialize(config))
+    file.close()
+
+    return true
+end
+
+
+local function loadConfig()
+    if not fs.exists(CONFIG_FILE) then
+        return
+    end
+
+    local file = fs.open(CONFIG_FILE, "r")
+
+    if not file then
+        return
+    end
+
+    local contents = file.readAll()
+    file.close()
+
+    local ok, data = pcall(textutils.unserialize, contents)
+
+    if ok and type(data) == "table" then
+        config = data
+    end
+
+    if type(config.items) ~= "table" then
+        config.items = {}
+    end
+end
+
+
+loadConfig()
+
+
+------------------------------------------------------------
+-- ITEM HELPERS
+------------------------------------------------------------
+
+local function makeItemFilter(item, count)
+    local filter = {}
+
+    if item.fingerprint then
+        filter.fingerprint = item.fingerprint
+    else
+        filter.name = item.name
+
+        if item.nbt then
+            filter.nbt = item.nbt
+        end
+    end
+
+    if count then
+        filter.count = count
+    end
+
+    return filter
+end
+
+
+local function sameItem(a, b)
+    if a.fingerprint and b.fingerprint then
+        return a.fingerprint == b.fingerprint
+    end
+
+    if a.name ~= b.name then
+        return false
+    end
+
+    return (a.nbt or "") == (b.nbt or "")
+end
+
+
+------------------------------------------------------------
+-- GET CRAFTABLE ITEMS
+------------------------------------------------------------
+
+local function getCraftableItems()
+    local ok, result, err = safeCall(bridge.listCraftableItems)
+
+    if not ok then
+        return nil, tostring(result)
+    end
+
+    if not result then
+        return nil, tostring(err or "Unknown ME Bridge error.")
+    end
+
+    return result
+end
+
+
+------------------------------------------------------------
+-- GET CURRENT ITEM INFORMATION
+------------------------------------------------------------
+
+local function getItemInfo(item)
+    local filter = makeItemFilter(item)
+
+    local ok, result, err = safeCall(bridge.getItem, filter)
+
+    if not ok then
+        return nil, tostring(result)
+    end
+
+    if not result then
+        return nil, tostring(err or "Item not found.")
+    end
+
+    return result
+end
+
+
+------------------------------------------------------------
+-- SORT ITEMS
+------------------------------------------------------------
+
+local function sortItems(items)
+    table.sort(items, function(a, b)
+        local an = tostring(a.displayName or a.name or "")
+        local bn = tostring(b.displayName or b.name or "")
+
+        return an:lower() < bn:lower()
+    end)
+end
+
+
+------------------------------------------------------------
+-- FIND CONFIGURED ITEM
+------------------------------------------------------------
+
+local function findConfiguredItem(item)
+    for index, configured in ipairs(config.items) do
+        if sameItem(configured, item) then
+            return index, configured
+        end
+    end
+
+    return nil
+end
+
+
+------------------------------------------------------------
+-- DRAW HEADER
+------------------------------------------------------------
+
+local function header(title)
+    clear()
+
+    print("========================================")
+    print("        AE2 AUTO STOCK CRAFTER")
+    print("========================================")
+    print(title or "")
+    print("----------------------------------------")
+end
+
+
+------------------------------------------------------------
+-- NUMBER INPUT
+------------------------------------------------------------
+
+local function askNumber(prompt, default)
+    while true do
+        term.write(prompt)
+
+        if default then
+            term.write(" [" .. tostring(default) .. "]")
+        end
+
+        term.write(": ")
+
+        local input = read()
+
+        if input == "" and default then
+            return tonumber(default)
+        end
+
+        local number = tonumber(input)
+
+        if number and number >= 0 and number == math.floor(number) then
+            return number
+        end
+
+        print("Please enter a whole number.")
+    end
+end
+
+
+------------------------------------------------------------
+-- ADD ITEM
+------------------------------------------------------------
+
+local function addItem()
+    local craftables, err = getCraftableItems()
+
+    if not craftables then
+        header("ERROR")
+        print(err)
+        pause()
+        return
+    end
+
+    sortItems(craftables)
+
+    local search = ""
+
+    while true do
+        local filtered = {}
+
+        for _, item in ipairs(craftables) do
+            local name = tostring(item.displayName or "")
+            local registry = tostring(item.name or "")
+
+            if search == ""
+                or name:lower():find(search:lower(), 1, true)
+                or registry:lower():find(search:lower(), 1, true)
+            then
+                table.insert(filtered, item)
+            end
+        end
+
+        local selected = 1
+        local offset = 0
+
+        while true do
+            header("ADD CRAFTABLE ITEM")
+
+            print("Search: " .. search)
+            print("Found: " .. #filtered)
+            print()
+
+            if #filtered == 0 then
+                print("No matching craftable items.")
+                print()
+                print("Press S to change search.")
+                print("Press Q to go back.")
+
+                local event, key = os.pullEvent("key")
+
+                if key == keys.q then
+                    return
+                elseif key == keys.s then
+                    term.write("New search: ")
+                    search = read()
+                    break
+                end
+            else
+                local maxVisible = math.min(
+                    ITEMS_PER_PAGE,
+                    #filtered
+                )
+
+                if selected > maxVisible then
+                    selected = maxVisible
+                end
+
+                offset = math.floor((selected - 1) / ITEMS_PER_PAGE)
+                    * ITEMS_PER_PAGE
+
+                for i = 1, maxVisible do
+                    local index = offset + i
+                    local item = filtered[index]
+
+                    if item then
+                        local prefix = "  "
+
+                        if i == selected - offset then
+                            prefix = "> "
+                        end
+
+                        local displayName =
+                            truncate(item.displayName or item.name, 26)
+
+                        local amount =
+                            formatNumber(item.amount or 0)
+
+                        print(
+                            prefix ..
+                            displayName ..
+                            " (" .. amount .. ")"
+                        )
+                    end
+                end
+
+                print()
+                print("Enter: Select")
+                print("S: Search")
+                print("Q/Esc: Back")
+
+                local event, key = os.pullEvent("key")
+
+                if key == keys.up then
+                    selected = selected - 1
+
+                    if selected < 1 then
+                        selected = #filtered
+                    end
+
+                elseif key == keys.down then
+                    selected = selected + 1
+
+                    if selected > #filtered then
+                        selected = 1
+                    end
+
+                elseif key == keys.pageUp then
+                    selected = selected - ITEMS_PER_PAGE
+
+                    if selected < 1 then
+                        selected = 1
+                    end
+
+                elseif key == keys.pageDown then
+                    selected = selected + ITEMS_PER_PAGE
+
+                    if selected > #filtered then
+                        selected = #filtered
+                    end
+
+                elseif key == keys.enter then
+                    local item = filtered[selected]
+
+                    if item then
+                        local existing =
+                            findConfiguredItem(item)
+
+                        if existing then
+                            header("ALREADY CONFIGURED")
+
+                            print(item.displayName)
+                            print()
+                            print(
+                                "This item is already in"
+                            )
+                            print(
+                                "your auto-crafting list."
+                            )
+
+                            pause()
+                        else
+                            configureNewItem(item)
+                            return
+                        end
+                    end
+
+                elseif key == keys.s then
+                    term.write("Search: ")
+                    search = read()
+                    break
+
+                elseif key == keys.q or key == keys.escape then
+                    return
+                end
+            end
+        end
+    end
+end
+
+
+------------------------------------------------------------
+-- CONFIGURE NEW ITEM
+------------------------------------------------------------
+
+function configureNewItem(item)
+    header("CONFIGURE ITEM")
+
+    print("Item:")
+    print(item.displayName or item.name)
+    print()
+    print("Registry:")
+    print(item.name or "unknown")
+    print()
+
+    local current = tonumber(item.amount) or 0
+
+    print("Currently stored:")
+    print(formatNumber(current))
+    print()
+
+    local threshold = askNumber(
+        "Keep at least",
+        0
+    )
+
+    if threshold == nil then
+        return
+    end
+
+    local entry = {
+        name = item.name,
+        displayName = item.displayName,
+        fingerprint = item.fingerprint,
+        nbt = item.nbt,
+        threshold = threshold,
+        enabled = true
+    }
+
+    table.insert(config.items, entry)
+
+    local ok, err = saveConfig()
+
+    print()
+
+    if ok then
+        print("Item added.")
+        print()
+        print(
+            "The system will craft this item"
+        )
+        print(
+            "whenever its stock falls below:"
+        )
+        print(
+            formatNumber(threshold)
+        )
+    else
+        print("WARNING: Could not save config.")
+        print(err or "")
+    end
+
+    pause()
+end
+
+
+------------------------------------------------------------
+-- REMOVE ITEM
+------------------------------------------------------------
+
+local function removeItem()
+    if #config.items == 0 then
+        header("REMOVE ITEM")
+        print("There are no configured items.")
+        pause()
+        return
+    end
+
+    local selected = 1
+
+    while true do
+        header("REMOVE ITEM")
+
+        for i, item in ipairs(config.items) do
+            local prefix = "  "
+
+            if i == selected then
+                prefix = "> "
+            end
+
+            print(
+                prefix ..
+                truncate(
+                    item.displayName or item.name,
+                    27
+                )
+                ..
+                "  "
+                ..
+                formatNumber(item.threshold)
+            )
+        end
+
+        print()
+        print("Enter: Remove")
+        print("Q/Esc: Back")
+
+        local event, key = os.pullEvent("key")
+
+        if key == keys.up then
+            selected = selected - 1
+
+            if selected < 1 then
+                selected = #config.items
+            end
+
+        elseif key == keys.down then
+            selected = selected + 1
+
+            if selected > #config.items then
+                selected = 1
+            end
+
+        elseif key == keys.enter then
+            local item = config.items[selected]
+
+            header("REMOVE ITEM")
+
+            print(
+                "Remove " ..
+                (item.displayName or item.name) ..
+                "?"
+            )
+
+            print()
+            print("Press Y to confirm.")
+            print("Press any other key to cancel.")
+
+            local _, confirm = os.pullEvent("key")
+
+            if confirm == keys.y then
+                table.remove(config.items, selected)
+                saveConfig()
+
+                if selected > #config.items then
+                    selected = math.max(1, #config.items)
+                end
+
+                if #config.items == 0 then
+                    return
+                end
+            end
+
+        elseif key == keys.q or key == keys.escape then
+            return
+        end
+    end
+end
+
+
+------------------------------------------------------------
+-- EDIT ITEM
+------------------------------------------------------------
+
+local function editItem()
+    if #config.items == 0 then
+        header("EDIT ITEM")
+        print("There are no configured items.")
+        pause()
+        return
+    end
+
+    local selected = 1
+
+    while true do
+        header("EDIT ITEM")
+
+        for i, item in ipairs(config.items) do
+            local prefix = "  "
+
+            if i == selected then
+                prefix = "> "
+            end
+
+            local state = "ON"
+
+            if item.enabled == false then
+                state = "OFF"
+            end
+
+            print(
+                prefix ..
+                truncate(
+                    item.displayName or item.name,
+                    24
+                )
+                ..
+                "  "
+                ..
+                formatNumber(item.threshold)
+                ..
+                "  "
+                ..
+                state
+            )
+        end
+
+        print()
+        print("Enter: Edit")
+        print("Q/Esc: Back")
+
+        local event, key = os.pullEvent("key")
+
+        if key == keys.up then
+            selected = selected - 1
+
+            if selected < 1 then
+                selected = #config.items
+            end
+
+        elseif key == keys.down then
+            selected = selected + 1
+
+            if selected > #config.items then
+                selected = 1
+            end
+
+        elseif key == keys.enter then
+            local item = config.items[selected]
+
+            header("EDIT ITEM")
+
+            print(item.displayName or item.name)
+            print()
+            print(
+                "Current threshold: " ..
+                formatNumber(item.threshold)
+            )
+
+            print()
+
+            item.threshold = askNumber(
+                "New threshold",
+                item.threshold
+            )
+
+            print()
+            print("Enabled: " ..
+                (item.enabled == false and "NO" or "YES")
+            )
+
+            print("Press E to toggle.")
+            print("Press Enter to save.")
+
+            local _, editKey = os.pullEvent("key")
+
+            if editKey == keys.e then
+                item.enabled = not (item.enabled ~= false)
+            end
+
+            saveConfig()
+        elseif key == keys.q or key == keys.escape then
+            return
+        end
+    end
+end
+
+
+------------------------------------------------------------
+-- GET CURRENT STATUS
+------------------------------------------------------------
+
+local function getStatus(item)
+    local info, err = getItemInfo(item)
+
+    if not info then
+        return {
+            amount = 0,
+            craftable = false,
+            crafting = false,
+            error = err
+        }
+    end
+
+    local filter = makeItemFilter(item)
+
+    local okCrafting, crafting =
+        safeCall(bridge.isItemCrafting, filter)
+
+    if not okCrafting then
+        crafting = false
+    end
+
+    return {
+        amount = tonumber(info.amount) or 0,
+        craftable = info.isCraftable == true,
+        crafting = crafting == true,
+        error = nil
+    }
+end
+
+
+------------------------------------------------------------
+-- TRY CRAFT
+------------------------------------------------------------
+
+local function tryCraft(item, amount)
+    local filter = makeItemFilter(item, amount)
+
+    local ok, success, err =
+        safeCall(bridge.craftItem, filter)
+
+    if not ok then
+        return false, tostring(success)
+    end
+
+    if success then
+        return true, nil
+    end
+
+    return false, tostring(err or "Crafting request failed.")
+end
+
+
+------------------------------------------------------------
+-- MONITORING
+------------------------------------------------------------
+
+local function monitor()
+    while true do
+        local statuses = {}
+
+        for index, item in ipairs(config.items) do
+            if item.enabled ~= false then
+                local status = getStatus(item)
+
+                statuses[index] = status
+
+                if status.error == nil then
+                    local threshold =
+                        tonumber(item.threshold) or 0
+
+                    if status.amount < threshold
+                        and status.craftable
+                        and not status.crafting
+                    then
+                        local amount =
+                            threshold - status.amount
+
+                        local success, err =
+                            tryCraft(item, amount)
+
+                        status.requested = amount
+
+                        if success then
+                            status.justStarted = true
+                        else
+                            status.error = err
+                        end
+                    end
+                end
+            end
+        end
+
+        drawMonitor(statuses)
+
+        local timer = os.startTimer(CHECK_INTERVAL)
+
+        while true do
+            local event, p1 = os.pullEvent()
+
+            if event == "key" then
+                if p1 == keys.q
+                    or p1 == keys.escape
+                then
+                    return
+                elseif p1 == keys.r then
+                    break
+                end
+
+            elseif event == "timer" and p1 == timer then
+                break
+            end
+        end
+    end
+end
+
+
+------------------------------------------------------------
+-- MONITOR DISPLAY
+------------------------------------------------------------
+
+function drawMonitor(statuses)
+    header("LIVE MONITOR")
+
+    if #config.items == 0 then
+        print()
+        print("No items configured.")
+        print()
+        print("Press Q to return.")
+        return
+    end
+
+    for index, item in ipairs(config.items) do
+        if item.enabled ~= false then
+            local status = statuses[index]
+
+            if status then
+                local name =
+                    truncate(
+                        item.displayName or item.name,
+                        22
+                    )
+
+                local amount =
+                    formatNumber(status.amount)
+
+                local threshold =
+                    formatNumber(item.threshold)
+
+                local state
+
+                if status.error then
+                    state = "ERROR"
+
+                elseif status.justStarted then
+                    state = "REQUESTED"
+
+                elseif status.crafting then
+                    state = "CRAFTING"
+
+                elseif not status.craftable then
+                    state = "NO PATTERN"
+
+                elseif status.amount < item.threshold then
+                    state = "LOW"
+
+                else
+                    state = "OK"
+                end
+
+                print(
+                    truncate(name, 22)
+                    .. " "
+                    .. amount
+                    .. "/"
+                    .. threshold
+                )
+
+                print(
+                    "  " .. state
+                )
+
+                if status.error then
+                    print(
+                        "  " ..
+                        truncate(status.error, 34)
+                    )
+                end
+
+                if status.justStarted then
+                    print(
+                        "  Requested " ..
+                        formatNumber(
+                            status.requested
+                        )
+                    )
+                end
+
+                print()
+            end
+        end
+    end
+
+    print("----------------------------------------")
+    print("Q: Menu    R: Refresh")
+end
+
+
+------------------------------------------------------------
+-- MAIN MENU
+------------------------------------------------------------
+
+local function mainMenu()
+    local selected = 1
+
+    while true do
+        header("MAIN MENU")
+
+        local options = {
+            "Start monitoring",
+            "Add craftable item",
+            "Edit configured items",
+            "Remove configured item",
+            "Exit"
+        }
+
+        for i, option in ipairs(options) do
+            if i == selected then
+                print("> " .. option)
+            else
+                print("  " .. option)
+            end
+        end
+
+        print()
+        print(
+            "Configured items: " ..
+            #config.items
+        )
+
+        local event, key = os.pullEvent("key")
+
+        if key == keys.up then
+            selected = selected - 1
+
+            if selected < 1 then
+                selected = #options
+            end
+
+        elseif key == keys.down then
+            selected = selected + 1
+
+            if selected > #options then
+                selected = 1
+            end
+
+        elseif key == keys.enter then
+            if selected == 1 then
+                monitor()
+
+            elseif selected == 2 then
+                addItem()
+
+            elseif selected == 3 then
+                editItem()
+
+            elseif selected == 4 then
+                removeItem()
+
+            elseif selected == 5 then
+                clear()
+                print("Goodbye.")
+                return
+            end
+
+        elseif key == keys.q then
+            clear()
+            return
+        end
+    end
+end
+
+
+------------------------------------------------------------
+-- START
+------------------------------------------------------------
+
+clear()
+
+print("AE2 Auto Stock Crafter")
+print()
+print("ME Bridge detected.")
+print()
+print("Configured items: " .. #config.items)
+print()
+print("Starting...")
+
+sleep(1)
+
+mainMenu()

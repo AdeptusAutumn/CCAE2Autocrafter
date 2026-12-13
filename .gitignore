@@ -1,0 +1,8 @@
+# OS / editor cruft
+*~
+*.swp
+.DS_Store
+
+# Lua build artifacts
+*.luac
+luac.out
