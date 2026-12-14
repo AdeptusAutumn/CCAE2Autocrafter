@@ -26,6 +26,7 @@ local getItemMax = util.getItemMax
 local header = ui.header
 local pause = ui.pause
 local askNumber = ui.askNumber
+local askConfirm = ui.askConfirm
 local flushCharEvents = ui.flushCharEvents
 local pageDelta = ui.pageDelta
 local clampWindow = ui.clampWindow
@@ -343,13 +344,11 @@ local function removeItem()
                     header("REMOVE ITEM")
                     print("Remove " .. (item.displayName or item.name) .. "?")
                     print()
-                    print("Press Y to confirm.")
-                    print("Press any other key to cancel.")
 
-                    local _, confirm = os.pullEvent("key")
+                    local confirmed = askConfirm("Confirm?", false)
                     flushCharEvents()
 
-                    if confirm == keys.y then
+                    if confirmed then
                         -- Search filters the view, so resolve the real index.
                         local realIndex = logic.findConfiguredItem(item)
 

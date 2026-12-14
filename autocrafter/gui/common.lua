@@ -119,6 +119,60 @@ local function askNumber(prompt, default)
 end
 
 ------------------------------------------------------------
+-- YES / NO PROMPT
+------------------------------------------------------------
+
+-- Arrow-key confirmation. Deliberately avoids letter keys: keys.y/keys.n are
+-- physical US-layout keycodes, so on a German (or any QWERTZ) keyboard the key
+-- labelled Y reports the keycode for Z and a "press Y" prompt is unusable
+-- there. Arrow keys are in the same position on every layout.
+--
+-- Returns true for Yes, false for No. Enter accepts the highlighted choice.
+local function askConfirm(question, defaultYes)
+    local choice = defaultYes and 1 or 2
+    local labels = { "Yes", "No" }
+
+    flushCharEvents()
+
+    while true do
+        term.write(question .. " ")
+
+        for i, label in ipairs(labels) do
+            if i == choice then
+                term.write("[" .. label .. "]")
+            else
+                term.write(" " .. label .. " ")
+            end
+
+            if i < #labels then
+                term.write("  ")
+            end
+        end
+
+        local event, p1 = os.pullEvent()
+
+        if event == "key" then
+            if p1 == keys.left then
+                choice = math.max(1, choice - 1)
+            elseif p1 == keys.right then
+                choice = math.min(#labels, choice + 1)
+            elseif p1 == keys.enter then
+                print()
+                return choice == 1
+            elseif p1 == keys.q or p1 == keys.escape then
+                print()
+                return false
+            end
+        end
+
+        -- Redraw over the prompt line.
+        local _, y = term.getCursorPos()
+        term.setCursorPos(1, y)
+        term.clearLine()
+    end
+end
+
+------------------------------------------------------------
 -- PAGER
 ------------------------------------------------------------
 
@@ -279,6 +333,7 @@ return {
     pause = pause,
     flushCharEvents = flushCharEvents,
     askNumber = askNumber,
+    askConfirm = askConfirm,
     -- pager
     pageDelta = pageDelta,
     clampWindow = clampWindow,

@@ -206,18 +206,57 @@ print("The program is not installed yet")
 print("(missing " .. tostring(missing) .. ").")
 print()
 print("Download " .. #FILES .. " files from the configured URLs?")
-print("Press Y to install, any other key to cancel.")
 
-local _, confirm = os.pullEvent("key")
+-- Arrow-key prompt. Letter keys cannot be used here: keys.y/keys.n are physical
+-- US-layout keycodes, so on a German (QWERTZ) keyboard the key labelled Y sends
+-- the keycode for Z. Arrows sit in the same place on every layout.
+local choice = 2
+local labels = { "Yes", "No" }
 
-if confirm ~= keys.y then
+while true do
+    term.write("Install?  ")
+
+    for i, label in ipairs(labels) do
+        if i == choice then
+            term.write("[" .. label .. "]")
+        else
+            term.write(" " .. label .. " ")
+        end
+
+        if i < #labels then
+            term.write("  ")
+        end
+    end
+
+    local event, p1 = os.pullEvent()
+
+    if event == "key" then
+        if p1 == keys.left then
+            choice = math.max(1, choice - 1)
+        elseif p1 == keys.right then
+            choice = math.min(#labels, choice + 1)
+        elseif p1 == keys.enter then
+            break
+        elseif p1 == keys.q or p1 == keys.escape then
+            choice = 2
+            break
+        end
+    end
+
+    local _, y = term.getCursorPos()
+    term.setCursorPos(1, y)
+    term.clearLine()
+end
+
+print()
+
+if choice ~= 1 then
     term.clear()
     term.setCursorPos(1, 1)
     print("Cancelled. Nothing was installed.")
     return
 end
 
-print()
 print("Downloading...")
 
 local ok, failures = downloadAll()
