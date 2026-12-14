@@ -55,12 +55,18 @@ The program is many files, so install it with the one-file installer.
 **In game**, on the computer:
 
 ```
-wget https://raw.githubusercontent.com/AdeptusAutumn/CCAE2Autocrafter/main/autocrafter.lua autocrafter
-autocrafter
+wget https://raw.githubusercontent.com/AdeptusAutumn/CCAE2Autocrafter/main/autocrafter.lua ac_install
+ac_install
 ```
+
+> **Do not save the installer as `autocrafter`.** The program creates its own
+> folder called `autocrafter`, and a file with that name would block it. The
+> installer detects this and tells you, but `ac_install` avoids it entirely.
 
 That is all. The installer downloads the remaining files, and on later runs it
 detects that everything is already present and starts the program immediately.
+
+After installing, start the program with `autocraftermain`.
 
 If your pack disables the HTTP API, either enable it in the CC:Tweaked server
 config or copy the files across manually — mirror this repository's layout, so
@@ -74,7 +80,7 @@ working directory.
 
 ## Usage
 
-Run `autocrafter`. The main menu offers:
+Run `autocraftermain`. The main menu offers:
 
 1. **Start monitoring** — begin restocking and show the live status display
 2. **Add craftable item** — search the network and configure an item

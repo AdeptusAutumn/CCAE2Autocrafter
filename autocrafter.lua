@@ -4,7 +4,10 @@
 
     Copy this one file to the ComputerCraft computer and run it:
 
-        autocrafter
+        ac_install
+
+    Save it under a name that is NOT "autocrafter": the program installs its
+    own "autocrafter" folder, and a file of that name would be in the way.
 
     If the program is already installed it simply hands off to
     autocraftermain. Otherwise it downloads the file list below and installs it.
@@ -76,14 +79,51 @@ local function isInstalled()
     return true
 end
 
-local function ensureDir(path)
-    if path ~= "" and not fs.exists(path) then
-        fs.makeDir(path)
-    end
-end
-
 local function dirOf(path)
     return path:match("^(.*)/[^/]*$") or ""
+end
+
+-- Creates a directory and any missing parents.
+--
+-- fs.makeDir does not create parents, and it THROWS instead of returning an
+-- error, so both cases are handled here: without pcall one failure aborts the
+-- whole install before the failure report is printed.
+--
+-- Returns true, or false plus a message the user can act on.
+local function ensureDir(path)
+    if path == "" then
+        return true
+    end
+
+    if fs.exists(path) then
+        if fs.isDir(path) then
+            return true
+        end
+
+        -- Most common cause: the installer was saved with the same name as the
+        -- program's own directory (e.g. a file called "autocrafter" next to the
+        -- "autocrafter/" folder it needs). Say so plainly.
+        return false, "a file named '" .. path ..
+            "' is in the way; delete or rename it, then run the installer again"
+    end
+
+    local parent = dirOf(path)
+
+    if parent ~= "" then
+        local ok, err = ensureDir(parent)
+
+        if not ok then
+            return false, err
+        end
+    end
+
+    local ok, err = pcall(fs.makeDir, path)
+
+    if not ok then
+        return false, tostring(err)
+    end
+
+    return true
 end
 
 -- Downloads every file to "<name>.tmp" first. Nothing is renamed into place until
@@ -107,26 +147,31 @@ local function downloadAll()
             or BASE_URL:find("XXXXXX", 1, true) then
             ok, err = false, "download base URL not configured"
         else
-            ensureDir(dirOf(path))
-            local response = http.get(url)
+            local dirOk, dirErr = ensureDir(dirOf(path))
 
-            if not response then
-                ok, err = false, "could not connect"
+            if not dirOk then
+                ok, err = false, dirErr
             else
-                local body = response.readAll()
-                response.close()
+                local response = http.get(url)
 
-                if not body or #body == 0 then
-                    ok, err = false, "empty response"
+                if not response then
+                    ok, err = false, "could not connect"
                 else
-                    local file = fs.open(tmp, "w")
+                    local body = response.readAll()
+                    response.close()
 
-                    if not file then
-                        ok, err = false, "could not write " .. tmp
+                    if not body or #body == 0 then
+                        ok, err = false, "empty response"
                     else
-                        file.write(body)
-                        file.close()
-                        ok = true
+                        local file = fs.open(tmp, "w")
+
+                        if not file then
+                            ok, err = false, "could not write " .. tmp
+                        else
+                            file.write(body)
+                            file.close()
+                            ok = true
+                        end
                     end
                 end
             end
@@ -168,6 +213,41 @@ local function handOff()
     end
 end
 
+-- Pre-flight: make sure no path component we need to write through is occupied
+-- by a plain file.
+--
+-- The classic case is saving this installer as "autocrafter", which is also the
+-- name of the program's own folder. fs.exists("autocrafter") is then true, so a
+-- naive check would skip creating the folder and fail later with a confusing
+-- "Access denied" from deep inside the download loop.
+--
+-- Returns nil when the layout is fine, or the offending path.
+local function findBlockedDir()
+    local checked = {}
+
+    for _, path in ipairs(FILES) do
+        local dir = dirOf(path)
+
+        while dir ~= "" and not checked[dir] do
+            checked[dir] = true
+
+            if fs.exists(dir) and not fs.isDir(dir) then
+                return dir
+            end
+
+            local parent = dirOf(dir)
+
+            if parent == dir then
+                break
+            end
+
+            dir = parent
+        end
+    end
+
+    return nil
+end
+
 ------------------------------------------------------------
 -- MAIN
 ------------------------------------------------------------
@@ -191,6 +271,23 @@ end
 
 print("AE2 Auto Stock Crafter v3 - installer")
 print()
+
+local blocked = findBlockedDir()
+
+if blocked then
+    print("Cannot install: a file is using a name")
+    print("this program needs for a folder.")
+    print()
+    print("  " .. blocked)
+    print()
+    print("Rename or delete that file, then run this")
+    print("installer again. This often happens when")
+    print("this installer was saved as 'autocrafter'.")
+    print()
+    print("Press any key to exit.")
+    os.pullEvent("key")
+    return
+end
 
 if not http then
     print("HTTP API is disabled on this computer.")
