@@ -4,6 +4,34 @@ Newest first. In-game, view this with `edit /CHANGELOG.md`.
 
 ---
 
+## v3.1
+
+Update-awareness release. Crafting behaviour is unchanged.
+
+- **The config now records the version that wrote it.** `autocrafter.cfg` gains a
+  `version` field, stamped on load and saved once when it changes. This is what
+  the update check compares against, and it is the hook a later release will use
+  to detect and explain breaking config changes.
+- **The program checks for updates at startup.** It fetches `version.txt` from
+  the repository and, if that is newer, shows a yellow `Update available!` on the
+  external monitor's title line (shortening to `Update!` or `!` on narrow
+  monitors) and prints a notice in the terminal.
+- **The installer offers an update when a newer version is published.** It asks
+  with the same arrow-key Yes/No prompt, downloads with the usual all-or-nothing
+  swap, and never touches `autocrafter.cfg`. Declining still launches the
+  installed version.
+- **New Settings entry: Check for Updates (On/Off)**, default On. This
+  deliberately does not re-check when toggled; it applies from the next start.
+- The update check **fails silently and is bounded**: if the HTTP API is off, the
+  network is down, or the file is unreadable or malformed, nothing happens and
+  the program starts as before. It cannot delay startup by more than a few
+  seconds and can never block crafting.
+- Fixed: a stored Monitor Scale that `setTextScale` rejects (possible in a
+  hand-edited or legacy config) was silently ignored on init while the renderer
+  normalised it. Both paths now normalise.
+
+---
+
 ## v3
 
 Refactor release. Crafting behaviour is unchanged; the program is now split into

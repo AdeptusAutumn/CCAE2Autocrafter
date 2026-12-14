@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3
+    AE2 Auto Stock Crafter v3.1
     Module: autocrafter.logic
 
     Stock/crafting policy: status evaluation, craft decisions, monitor ordering

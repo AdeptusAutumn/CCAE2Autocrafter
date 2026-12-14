@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3
+    AE2 Auto Stock Crafter v3.1
     Module: autocrafter.gui.monitor
 
     External-monitor rendering plus the terminal live display, and the touch
@@ -15,6 +15,7 @@
 local configModule = require("autocrafter.config")
 local peripheralModule = require("autocrafter.peripheral")
 local logic = require("autocrafter.logic")
+local updateModule = require("autocrafter.update")
 local util = require("autocrafter.util")
 local ui = require("autocrafter.gui.common")
 
@@ -221,9 +222,31 @@ local function drawExternalMonitor(statuses, sortedIndices, extPage)
     pcall(extMonitor.clear)
 
     -- Header
+    local title = "AE2 AUTOCRAFTER"
+
     setFg(colors.yellow)
     pcall(extMonitor.setCursorPos, 1, 1)
-    pcall(extMonitor.write, truncate("AE2 AUTOCRAFTER", mw))
+    pcall(extMonitor.write, truncate(title, mw))
+
+    -- Update notice, right-aligned on the title line. Only appears when a
+    -- strictly newer version was fetched successfully at startup. Degrades to a
+    -- shorter form, then disappears, rather than stealing space from the title.
+    -- Mono monitors still get the text; setFg just ignores the colour there.
+    if updateModule.isUpdateAvailable() then
+        local notice = nil
+
+        for _, candidate in ipairs({ "Update available!", "Update!", "!" }) do
+            if mw >= #title + 1 + #candidate then
+                notice = candidate
+                break
+            end
+        end
+
+        if notice then
+            pcall(extMonitor.setCursorPos, mw - #notice + 1, 1)
+            pcall(extMonitor.write, notice)
+        end
+    end
 
     local layout = monitorLayout(mw, mh, #sortedIndices, { touchCapable = isColor })
 

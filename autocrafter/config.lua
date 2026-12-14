@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3
+    AE2 Auto Stock Crafter v3.1
     Module: autocrafter.config
 
     Constants, in-memory configuration defaults, and config persistence.
@@ -24,7 +24,14 @@ local CRAFT_VERIFY_DELAY = 0.6
 local MONITOR_SCALES = { 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0 }
 local DEFAULT_MONITOR_SCALE = 0.5
 
-local VERSION = "3"
+-- The version of the code that is running. Must match version.txt in the repo
+-- root, which is what the installed program compares itself against.
+local VERSION = "3.1"
+
+-- Where the published version string lives. One short GET; the installer reads
+-- the same file so the two can never disagree about what is current.
+local VERSION_URL =
+    "https://raw.githubusercontent.com/AdeptusAutumn/CCAE2Autocrafter/main/version.txt"
 
 local config = {
     items = {},
@@ -34,7 +41,13 @@ local config = {
     startupEnabled = false,
     -- Whether the external monitor auto-rotates pages on each refresh.
     -- Defaults to true so a v2 config upgraded in place behaves like v2.
-    slideshowEnabled = true
+    slideshowEnabled = true,
+    -- Whether to ask GitHub once at startup if a newer version exists.
+    -- Default on; the Settings menu can turn it off.
+    checkForUpdates = true,
+    -- The version that wrote this config. Written on save so a future version
+    -- can tell what it is upgrading from, and detect breaking changes.
+    version = VERSION
 }
 
 local function saveConfig()
@@ -48,6 +61,18 @@ local function saveConfig()
     file.close()
 
     return true
+end
+
+-- The version recorded in the config that was just loaded, or nil when the
+-- config predates the version field entirely. Drives the write-back below, and
+-- is exposed so a later release can detect breaking changes and explain them:
+-- "your config was written by 3.1, which is older than 4.0 ...".
+local previousVersion = nil
+
+-- Public: the version that wrote the config when it was loaded, or nil if it had
+-- no version field. Read once at module load time.
+local function getLoadedVersion()
+    return previousVersion
 end
 
 local function loadConfig()
@@ -66,8 +91,15 @@ local function loadConfig()
 
     local ok, data = pcall(textutils.unserialize, contents)
 
+    local loadedOk = false
+
     if ok and type(data) == "table" then
         config = data
+        loadedOk = true
+
+        if type(data.version) == "string" then
+            previousVersion = data.version
+        end
     end
 
     if type(config.items) ~= "table" then
@@ -101,6 +133,22 @@ local function loadConfig()
 
     if config.slideshowEnabled == nil then
         config.slideshowEnabled = true
+    end
+
+    if config.checkForUpdates == nil then
+        config.checkForUpdates = true
+    end
+
+    -- Record which version last saved this config. A config written by v2 or
+    -- earlier has no version field; that is expected, not an error.
+    config.version = VERSION
+
+    -- Persist the upgrade now rather than waiting for the next unrelated save,
+    -- so the installer's version check does not keep reporting an update that
+    -- has already been applied. Only done when the file parsed cleanly: writing
+    -- after a failed parse would replace the user's items with defaults.
+    if loadedOk and previousVersion ~= VERSION then
+        saveConfig()
     end
 end
 
@@ -161,11 +209,13 @@ return {
     CHECK_INTERVAL = CHECK_INTERVAL,
     CRAFT_VERIFY_DELAY = CRAFT_VERIFY_DELAY,
     VERSION = VERSION,
+    VERSION_URL = VERSION_URL,
     MONITOR_SCALES = MONITOR_SCALES,
     DEFAULT_MONITOR_SCALE = DEFAULT_MONITOR_SCALE,
     config = config,
     saveConfig = saveConfig,
     loadConfig = loadConfig,
     normalizeMonitorScale = normalizeMonitorScale,
-    cycleMonitorScale = cycleMonitorScale
+    cycleMonitorScale = cycleMonitorScale,
+    getLoadedVersion = getLoadedVersion
 }

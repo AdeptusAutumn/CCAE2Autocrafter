@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3
+    AE2 Auto Stock Crafter v3.1
     Installer / launcher.
 
     Copy this one file to the ComputerCraft computer and run it:
@@ -9,8 +9,10 @@
     Save it under a name that is NOT "autocrafter": the program installs its
     own "autocrafter" folder, and a file of that name would be in the way.
 
-    If the program is already installed it simply hands off to
-    autocraftermain. Otherwise it downloads the file list below and installs it.
+    If the program is already installed it checks version.txt and offers an
+    update if a newer version is published; otherwise (or if you decline) it
+    hands off to autocraftermain. If it is not installed it downloads the file
+    list below and installs it.
 
     This program deliberately uses only CC builtins (fs, http, shell, term,
     colors, os) and requires none of the program's modules, because they do not
@@ -35,6 +37,7 @@ local FILES = {
     "autocrafter/util.lua",
     "autocrafter/peripheral.lua",
     "autocrafter/bridge.lua",
+    "autocrafter/update.lua",
     "autocrafter/logic.lua",
     "autocrafter/gui/common.lua",
     "autocrafter/gui/items.lua",
@@ -52,6 +55,7 @@ local REQUIRED = {
     "autocrafter/util.lua",
     "autocrafter/peripheral.lua",
     "autocrafter/bridge.lua",
+    "autocrafter/update.lua",
     "autocrafter/logic.lua",
     "autocrafter/gui/common.lua",
     "autocrafter/gui/items.lua",
@@ -60,8 +64,19 @@ local REQUIRED = {
     "autocrafter/gui/menu.lua"
 }
 
+-- Shown in the installer banner. Must be kept in step with the VERSION in
+-- autocrafter/config.lua and with version.txt; the update decision itself is
+-- made from version.txt versus the version recorded in the config, not from this.
+local INSTALLER_VERSION = "3.1"
+
+-- Published version string. Same file the installed program checks at startup,
+-- so the two can never disagree about what is current. Deliberately NOT in FILES:
+-- it is metadata about the release, not a file the program needs on disk.
+local VERSION_FILE = "version.txt"
+
 local MAIN = "autocraftermain"
 local CHANGELOG = "CHANGELOG.md"
+local CONFIG_FILE = "autocrafter.cfg"
 
 local args = { ... }
 
@@ -213,6 +228,172 @@ local function handOff()
     end
 end
 
+-- Reads the version recorded in autocrafter.cfg.
+--
+-- Returns the version string, or nil when the config is missing, unreadable, has
+-- no version field (v2 and earlier), or stores something that is not a string.
+-- The literal number 3.1 would be a valid Lua number but never matches a parsed
+-- version string, so numbers are accepted and converted.
+local function readInstalledVersion()
+    if not fs.exists(CONFIG_FILE) then
+        return nil
+    end
+
+    local file = fs.open(CONFIG_FILE, "r")
+
+    if not file then
+        return nil
+    end
+
+    local contents = file.readAll()
+    file.close()
+
+    local ok, data = pcall(textutils.unserialize, contents)
+
+    if not ok or type(data) ~= "table" then
+        return nil
+    end
+
+    local version = data.version
+
+    if type(version) == "number" then
+        return tostring(version)
+    end
+
+    if type(version) == "string" then
+        return version
+    end
+
+    return nil
+end
+
+-- Parses "3.1" into a comparable tuple; nil if malformed. Duplicated from
+-- autocrafter/update.lua on purpose: this installer must not require any of the
+-- program's modules, which on a fresh computer do not exist yet.
+local function parseVersion(text)
+    if type(text) ~= "string" then
+        return nil
+    end
+
+    text = text:gsub("%s+", "")
+
+    if text == "" then
+        return nil
+    end
+
+    -- Reject malformed dotted forms that gmatch would silently skip over:
+    -- "3..1" and "3." must not be read as "3.1" / "3".
+    if text:sub(1, 1) == "." or text:sub(-1) == "."
+        or text:find("..", 1, true) then
+        return nil
+    end
+
+    local parts = {}
+
+    for piece in text:gmatch("[^.]+") do
+        if not piece:match("^%d+$") then
+            return nil
+        end
+
+        parts[#parts + 1] = tonumber(piece)
+    end
+
+    if #parts == 0 then
+        return nil
+    end
+
+    return parts
+end
+
+local function compareVersions(a, b)
+    local left, right = parseVersion(a), parseVersion(b)
+
+    if not left or not right then
+        return nil
+    end
+
+    for i = 1, math.max(#left, #right) do
+        local l = left[i] or 0
+        local r = right[i] or 0
+
+        if l < r then
+            return -1
+        elseif l > r then
+            return 1
+        end
+    end
+
+    return 0
+end
+
+-- Fetches the published version string. Returns nil on any failure so callers
+-- can treat "cannot tell" as "do not nag".
+local function fetchLatestVersion()
+    local ok, response = pcall(http.get, BASE_URL .. VERSION_FILE)
+
+    if not ok or not response then
+        return nil
+    end
+
+    local body = response.readAll()
+    response.close()
+
+    if type(body) ~= "string" then
+        return nil
+    end
+
+    body = body:gsub("%s+", "")
+
+    if not parseVersion(body) then
+        return nil
+    end
+
+    return body
+end
+
+-- Arrow-key Yes/No prompt. Letter keys cannot be used: keys.y/keys.n are
+-- physical US-layout keycodes, so on a German keyboard the key labelled Y sends
+-- the code for Z. Arrows sit in the same place on every layout.
+-- `default` is 1 for Yes, 2 for No.
+local function askConfirm(question, default)
+    local choice = default or 2
+    local labels = { "Yes", "No" }
+
+    while true do
+        term.write(question .. "  ")
+
+        for i, label in ipairs(labels) do
+            if i == choice then
+                term.write("[" .. label .. "]")
+            else
+                term.write(" " .. label .. " ")
+            end
+
+            if i < #labels then
+                term.write("  ")
+            end
+        end
+
+        local event, p1 = os.pullEvent()
+
+        if event == "key" then
+            if p1 == keys.left then
+                choice = math.max(1, choice - 1)
+            elseif p1 == keys.right then
+                choice = math.min(#labels, choice + 1)
+            elseif p1 == keys.enter then
+                return choice == 1
+            elseif p1 == keys.q or p1 == keys.escape then
+                return false
+            end
+        end
+
+        local _, y = term.getCursorPos()
+        term.setCursorPos(1, y)
+        term.clearLine()
+    end
+end
+
 -- Pre-flight: make sure no path component we need to write through is occupied
 -- by a plain file.
 --
@@ -263,13 +444,81 @@ if installed then
         print()
     end
 
+    -- Already installed. Ask GitHub once whether the published version is newer.
+    -- Any failure (HTTP off, no network, malformed file) means "carry on and
+    -- launch": this must never stand between the user and a working program.
+    local current = readInstalledVersion()
+    local latest = nil
+    local updatable = false
+
+    if http then
+        latest = fetchLatestVersion()
+
+        if latest and current then
+            -- Strictly newer only. Equal versions, or a config with no version
+            -- field at all, never prompt.
+            updatable = compareVersions(latest, current) == 1
+        end
+    end
+
+    if updatable then
+        print("AE2 Auto Stock Crafter")
+        print()
+        print("Installed: v" .. current)
+        print("Available: v" .. latest)
+        print()
+
+        if not askConfirm("Update now?", 1) then
+            print()
+            print("Skipping update.")
+            print()
+            sleep(0.7)
+            handOff()
+            return
+        end
+
+        print()
+        print("Downloading...")
+
+        local ok, failures = downloadAll()
+
+        if not ok then
+            term.clear()
+            term.setCursorPos(1, 1)
+            print("UPDATE FAILED - nothing was changed.")
+            print()
+            print("Could not download:")
+            for _, failure in ipairs(failures) do
+                print("  " .. failure.path)
+                print("    " .. tostring(failure.reason))
+            end
+            print()
+            print("Check your internet access, then run")
+            print("the installer again.")
+            print()
+            print("Press any key to exit.")
+            os.pullEvent("key")
+            return
+        end
+
+        term.clear()
+        term.setCursorPos(1, 1)
+        print("Updated to v" .. latest .. ".")
+        print()
+        print("Starting...")
+        sleep(0.5)
+
+        handOff()
+        return
+    end
+
     handOff()
     return
 end
 
 -- Install mode -------------------------------------------------------------
 
-print("AE2 Auto Stock Crafter v3 - installer")
+print("AE2 Auto Stock Crafter v" .. INSTALLER_VERSION .. " - installer")
 print()
 
 local blocked = findBlockedDir()
@@ -302,58 +551,15 @@ end
 print("The program is not installed yet")
 print("(missing " .. tostring(missing) .. ").")
 print()
-print("Download " .. #FILES .. " files from the configured URLs?")
 
--- Arrow-key prompt. Letter keys cannot be used here: keys.y/keys.n are physical
--- US-layout keycodes, so on a German (QWERTZ) keyboard the key labelled Y sends
--- the keycode for Z. Arrows sit in the same place on every layout.
-local choice = 2
-local labels = { "Yes", "No" }
-
-while true do
-    term.write("Install?  ")
-
-    for i, label in ipairs(labels) do
-        if i == choice then
-            term.write("[" .. label .. "]")
-        else
-            term.write(" " .. label .. " ")
-        end
-
-        if i < #labels then
-            term.write("  ")
-        end
-    end
-
-    local event, p1 = os.pullEvent()
-
-    if event == "key" then
-        if p1 == keys.left then
-            choice = math.max(1, choice - 1)
-        elseif p1 == keys.right then
-            choice = math.min(#labels, choice + 1)
-        elseif p1 == keys.enter then
-            break
-        elseif p1 == keys.q or p1 == keys.escape then
-            choice = 2
-            break
-        end
-    end
-
-    local _, y = term.getCursorPos()
-    term.setCursorPos(1, y)
-    term.clearLine()
-end
-
-print()
-
-if choice ~= 1 then
+if not askConfirm("Download " .. #FILES .. " files?", 2) then
     term.clear()
     term.setCursorPos(1, 1)
     print("Cancelled. Nothing was installed.")
     return
 end
 
+print()
 print("Downloading...")
 
 local ok, failures = downloadAll()

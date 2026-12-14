@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3
+    AE2 Auto Stock Crafter v3.1
     For CC:Tweaked + Advanced Peripherals 0.7
     Minecraft 1.20.1 / Monifactory
 
@@ -33,6 +33,7 @@
 local configModule = require("autocrafter.config")
 local bridgeModule = require("autocrafter.bridge")
 local peripheralModule = require("autocrafter.peripheral")
+local updateModule = require("autocrafter.update")
 local ui = require("autocrafter.gui.common")
 local menuGui = require("autocrafter.gui.menu")
 
@@ -50,6 +51,15 @@ end
 -- Resolve the external monitor once; it is re-detected lazily later if unplugged.
 peripheralModule.initMonitor()
 
+-- Ask the published version.txt whether a newer release exists. This is
+-- best-effort by design: bounded to a few seconds, silent on every failure, and
+-- skipped entirely when the user turned it off. It must never gate crafting, so
+-- the result is used only to display a notice.
+--
+-- Done before the first draw so the monitor shows the indicator immediately
+-- rather than flipping to it after a redraw.
+local updateAvailable, latestVersion = updateModule.check()
+
 local args = { ... }
 
 clear()
@@ -58,6 +68,13 @@ print("AE2 Auto Stock Crafter v" .. configModule.VERSION)
 print()
 print("ME Bridge detected.")
 print("Configured items: " .. #config.items)
+
+if updateAvailable then
+    print()
+    print("Update available: v" .. tostring(latestVersion)
+        .. " (running v" .. configModule.VERSION .. ")")
+    print("Run the installer to update.")
+end
 
 -- Auto-start monitoring if launched from the startup script ("monitor" arg) or if
 -- the startup toggle is set and items are configured.

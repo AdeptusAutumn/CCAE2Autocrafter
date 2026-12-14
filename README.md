@@ -28,6 +28,8 @@ Made for **Minecraft 1.20.1**.
   slideshow.
 - **Search** — filter the add and remove lists by item name.
 - **Runs on startup** — optional, off by default.
+- **Update-aware** — the program tells you on the monitor when a newer version is
+  published, and the installer offers to apply it. Never prompts you unattended.
 - **Separate minimum / maximum thresholds** per item.
 
 ---
@@ -110,6 +112,7 @@ the minimum.
 | External monitor | Use an attached monitor for the status display |
 | Monitor scale | Text size, `0.5`–`5.0`. Applies on the next monitor use |
 | Slideshow | Auto-rotate monitor pages |
+| Check for Updates | Ask GitHub at startup whether a newer version is published (default On) |
 | Run on startup | Write `/startup.lua` so monitoring resumes on boot |
 
 On an **Advanced Monitor** the footer shows `Slideshow | < | >`:
@@ -129,9 +132,11 @@ On an **Advanced Monitor** the footer shows `Slideshow | < | >`:
 | `autocrafter/util.lua` | Shared helpers |
 | `autocrafter/peripheral.lua` | Monitor discovery and setup |
 | `autocrafter/bridge.lua` | ME Bridge queries |
+| `autocrafter/update.lua` | Version comparison and the startup update check |
 | `autocrafter/logic.lua` | Crafting decisions, status, polling |
 | `autocrafter/gui/` | Terminal and monitor interface |
 | `CHANGELOG.md` | Version history |
+| `version.txt` | The published version number (repo only; not installed) |
 
 Only `autocrafter.lua` needs to be copied by hand.
 
@@ -144,6 +149,33 @@ written by the program. It is a `textutils.serialize` table. Deleting it resets
 the program to defaults.
 
 Configs from older versions are migrated automatically on first run.
+
+Each save records which version wrote the file in a `version` field. That is what
+the update check compares against, and it is what a future release will use to
+detect and explain breaking config changes.
+
+---
+
+## Updating
+
+`version.txt` in the repository holds the current version. Two things read it:
+
+- **The program**, once at startup. If the published version is newer it shows
+  `Update available!` in yellow on the monitor's title line — shortened to
+  `Update!` or `!` on narrow monitors — and prints a notice in the terminal. It
+  never prompts, never updates itself, and never blocks: this is safe on a
+  computer that runs unattended from `/startup.lua`.
+- **The installer**, when you run it. If a newer version is published it asks
+  with an arrow-key Yes/No prompt, then downloads and swaps the files the same
+  all-or-nothing way as a fresh install. Declining still launches the installed
+  version. `autocrafter.cfg` is never touched, so your items and settings carry
+  over.
+
+Either way the check is best-effort. With the HTTP API disabled, no network, or
+an unreadable file, nothing happens and the program starts normally. Turn it off
+entirely with **Settings → Check for Updates**.
+
+To update by hand, just run the installer again — it is always safe to re-run.
 
 ---
 

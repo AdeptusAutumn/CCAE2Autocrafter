@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3
+    AE2 Auto Stock Crafter v3.1
     Module: autocrafter.bridge
 
     ME Bridge detection (with the fatal "no bridge" screen) and every direct

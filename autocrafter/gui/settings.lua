@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3
+    AE2 Auto Stock Crafter v3.1
     Module: autocrafter.gui.settings
 
     Settings menu and the startup-script installer.
@@ -65,12 +65,14 @@ local function settingsMenu()
         local startupStatus = config.startupEnabled and "ENABLED" or "DISABLED"
         local scaleValue = configModule.normalizeMonitorScale(config.monitorScale)
         local slideshowStatus = config.slideshowEnabled and "ON" or "OFF"
+        local updateStatus = config.checkForUpdates and "ON" or "OFF"
 
         local options = {
             "External Monitor: " .. monStatus,
             "Detect / Select Monitor (" .. monDevice .. ")",
             "Monitor Scale: " .. tostring(scaleValue) .. "x",
             "Slideshow: " .. slideshowStatus,
+            "Check for Updates: " .. updateStatus,
             "Run on Startup: " .. startupStatus,
             "Back to Main Menu"
         }
@@ -97,6 +99,8 @@ local function settingsMenu()
             print("Left/Right: change scale (0.5 - 5.0)")
         elseif selected == 4 then
             print("Enter: toggle slideshow (colour monitors)")
+        elseif selected == 5 then
+            print("Enter: toggle the startup update check")
         end
         print("Up/Down: Select  |  Enter: Toggle  |  Q: Back")
 
@@ -191,6 +195,11 @@ local function settingsMenu()
                 -- Monitor redraws on the next refresh cycle.
 
             elseif selected == 5 then
+                config.checkForUpdates = not config.checkForUpdates
+                saveConfig()
+                -- Takes effect on the next start; no need to re-check now.
+
+            elseif selected == 6 then
                 local targetState = not config.startupEnabled
                 local ok, err = updateStartupScript(targetState)
 
@@ -211,7 +220,7 @@ local function settingsMenu()
                 end
                 pause()
 
-            elseif selected == 6 then
+            elseif selected == 7 then
                 return
             end
 
