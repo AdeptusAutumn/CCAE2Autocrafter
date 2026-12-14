@@ -44,7 +44,11 @@ local function initMonitor()
     if config.useMonitor then
         extMonitor = findExternalMonitor()
         if extMonitor then
-            pcall(extMonitor.setTextScale, config.monitorScale or configModule.DEFAULT_MONITOR_SCALE)
+            -- Normalize first: a config written by v2 (or hand-edited) may hold
+            -- a value setTextScale rejects, and it throws rather than clamping.
+            -- gui/monitor.lua normalizes too, so both paths agree.
+            pcall(extMonitor.setTextScale,
+                configModule.normalizeMonitorScale(config.monitorScale))
             pcall(extMonitor.clear)
             pcall(extMonitor.setCursorPos, 1, 1)
         end
