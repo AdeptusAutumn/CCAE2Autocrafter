@@ -1,0 +1,175 @@
+# AE2 Auto Stock Crafter
+
+A [CC:Tweaked](https://tweaked.cc) program that keeps an AE2 network stocked using
+the **ME Bridge** from [Advanced Peripherals](https://docs.advanced-peripherals.de/).
+It monitors configured items and requests autocrafts whenever stock drops below the
+amount you set.
+
+Made for **Minecraft 1.20.1**.
+
+> **Disclaimer:** This program was primarily written by AI.
+
+---
+
+## Features
+
+- **Automatic restocking** — each item has a minimum and a maximum. When stock
+  falls below the minimum, the crafter requests enough to refill back up.
+- **Failure detection** — a craft that doesn't actually start (missing ingredients,
+  no free crafting CPU) is reported as an error instead of silently showing as
+  "requested".
+- **Automatic recovery** — once the missing ingredients appear, the crafter retries
+  on its own.
+- **Live monitor** — status view sorted so that problems come first: crafting jobs,
+  then errors, then items below minimum, then everything OK.
+- **External monitor support** — optional, with multi-page rotation and an
+  adjustable text scale.
+- **Touch controls on Advanced Monitors** — tap to flip pages, tap to toggle the
+  slideshow.
+- **Search** — filter the add and remove lists by item name.
+- **Runs on startup** — optional, off by default.
+- **Separate minimum / maximum thresholds** per item.
+
+---
+
+## Requirements
+
+| | |
+|---|---|
+| Minecraft | 1.20.1 |
+| Mod | CC:Tweaked |
+| Mod | Advanced Peripherals *(for the ME Bridge)* |
+| Hardware | An Advanced Computer or better, adjacent to an ME Bridge |
+| Optional | A Monitor; an **Advanced Monitor** unlocks the touch controls |
+
+The ME Bridge must be attached to the computer as a peripheral. The program looks
+for a peripheral of type `meBridge`, and exits with a clear message if it finds
+none.
+
+---
+
+## Installation
+
+The program is many files, so install it with the one-file installer.
+
+**In game**, on the computer:
+
+```
+wget https://raw.githubusercontent.com/AdeptusAutumn/CCAE2Autocrafter/main/autocrafter.lua autocrafter
+autocrafter
+```
+
+That is all. The installer downloads the remaining files, and on later runs it
+detects that everything is already present and starts the program immediately.
+
+If your pack disables the HTTP API, either enable it in the CC:Tweaked server
+config or copy the files across manually — mirror this repository's layout, so
+`autocraftermain.lua` and the `autocrafter/` folder end up in the computer's
+working directory.
+
+> Re-running the installer downloads the current version from `main`. It never
+> touches `autocrafter.cfg`, so your configured items are preserved.
+
+---
+
+## Usage
+
+Run `autocrafter`. The main menu offers:
+
+1. **Start monitoring** — begin restocking and show the live status display
+2. **Add craftable item** — search the network and configure an item
+3. **Edit configured items** — change thresholds, toggle, or force a craft
+4. **Remove configured item** — delete an item from the list
+5. **Settings** — monitor, text scale, slideshow, startup
+6. **Exit**
+
+### Configuring an item
+
+Pick an item from the craftable list, then set its **minimum** (craft when stock
+falls below this) and **maximum** (refill up to this). The maximum must be at least
+the minimum.
+
+### Keys
+
+| Screen | Keys |
+|---|---|
+| Menus | <kbd>↑</kbd>/<kbd>↓</kbd> select · <kbd>Enter</kbd> confirm · <kbd>Q</kbd> back |
+| Item lists | <kbd>←</kbd>/<kbd>→</kbd> page · <kbd>S</kbd> search · <kbd>C</kbd> clear search |
+| Live monitor | <kbd>↑</kbd>/<kbd>↓</kbd> scroll · <kbd>←</kbd>/<kbd>→</kbd> page · <kbd>R</kbd> refresh · <kbd>Q</kbd> quit |
+
+### Settings
+
+| Setting | Description |
+|---|---|
+| External monitor | Use an attached monitor for the status display |
+| Monitor scale | Text size, `0.5`–`5.0`. Applies on the next monitor use |
+| Slideshow | Auto-rotate monitor pages |
+| Run on startup | Write `/startup.lua` so monitoring resumes on boot |
+
+On an **Advanced Monitor** the footer shows `Slideshow | < | >`:
+
+- `<` / `>` flip the page and **stop** the slideshow
+- `Slideshow` toggles auto-rotation — green is on, red is off
+
+---
+
+## Files
+
+| Path | Role |
+|---|---|
+| `autocrafter.lua` | Installer and launcher |
+| `autocraftermain.lua` | Program entry point |
+| `autocrafter/config.lua` | Config defaults, load/save, migration |
+| `autocrafter/util.lua` | Shared helpers |
+| `autocrafter/peripheral.lua` | Monitor discovery and setup |
+| `autocrafter/bridge.lua` | ME Bridge queries |
+| `autocrafter/logic.lua` | Crafting decisions, status, polling |
+| `autocrafter/gui/` | Terminal and monitor interface |
+| `CHANGELOG.md` | Version history |
+
+Only `autocrafter.lua` needs to be copied by hand.
+
+---
+
+## Configuration file
+
+Settings and items are stored in `autocrafter.cfg` in the computer's directory,
+written by the program. It is a `textutils.serialize` table. Deleting it resets
+the program to defaults.
+
+Configs from older versions are migrated automatically on first run.
+
+---
+
+## Troubleshooting
+
+**"No ME Bridge found"** — the bridge is not attached as a peripheral. Check the
+cable, and that the computer and bridge are adjacent.
+
+**Item won't craft** — the network needs the recipe and its ingredients to be
+available (or requestable) to an AE2 crafting CPU. If the CPU is busy or
+ingredients are missing, the item is flagged with an error until that clears.
+
+**Monitor shows nothing** — enable it in Settings; confirm it is connected and,
+for touch controls, that it is an *Advanced* monitor.
+
+**Installer fails** — the HTTP API may be disabled, or the network may be
+unreachable. The installer reports the file that failed and leaves nothing
+half-installed.
+
+---
+
+## Legacy versions
+
+The original single-file releases are in [`legacy/`](legacy/). Version 3 is the
+current program.
+
+## Development
+
+Design notes are in [`docs/`](docs/). The project is Lua 5.1 (CC:Tweaked's
+runtime) and is divided so that ME-side logic is independent of the interface.
+
+## Licence
+
+No licence is currently declared. If you intend to redistribute or adapt this
+program, open an issue to discuss it.

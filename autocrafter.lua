@@ -20,23 +20,11 @@
 -- FILE LIST
 ------------------------------------------------------------
 
--- Raw download URLs, one per entry in FILES, same order.
--- NOTE: placeholders. Fill these in with the raw links for the published v3
--- files before distributing. The installer refuses to run while they are unset.
-local URLS = {
-    "https://pastebin.com/raw/XXXXXX", -- autocraftermain.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/config.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/util.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/peripheral.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/bridge.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/logic.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/gui/common.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/gui/items.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/gui/monitor.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/gui/settings.lua
-    "https://pastebin.com/raw/XXXXXX", -- autocrafter/gui/menu.lua
-    "https://pastebin.com/raw/XXXXXX"  -- CHANGELOG.md
-}
+-- Where the files are published. Each entry in FILES below is appended to this
+-- to form its download URL, so the two lists can never drift out of sync.
+-- Pinned to the main branch so users always install the current release. To pin a
+-- fixed version instead, replace "main" with a tag or commit hash.
+local BASE_URL = "https://raw.githubusercontent.com/AdeptusAutumn/CCAE2Autocrafter/main/"
 
 local FILES = {
     "autocraftermain.lua",
@@ -104,8 +92,8 @@ end
 local function downloadAll()
     local failures = {}
 
-    for i, path in ipairs(FILES) do
-        local url = URLS[i]
+    for _, path in ipairs(FILES) do
+        local url = BASE_URL .. path
         local tmp = path .. ".tmp"
 
         -- Remove any leftovers from a previous aborted run.
@@ -115,8 +103,9 @@ local function downloadAll()
 
         local ok, err
 
-        if type(url) ~= "string" or url:find("XXXXXX", 1, true) then
-            ok, err = false, "placeholder URL not configured"
+        if type(BASE_URL) ~= "string" or BASE_URL == ""
+            or BASE_URL:find("XXXXXX", 1, true) then
+            ok, err = false, "download base URL not configured"
         else
             ensureDir(dirOf(path))
             local response = http.get(url)
