@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.1
+    AE2 Auto Stock Crafter v3.3
     Module: autocrafter.peripheral
 
     External monitor discovery and initialisation. This is the only module that

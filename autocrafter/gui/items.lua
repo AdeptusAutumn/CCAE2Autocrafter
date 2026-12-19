@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.1
+    AE2 Auto Stock Crafter v3.3
     Module: autocrafter.gui.items
 
     The three item-list screens: add, remove, edit. Each keeps its own short-lived
@@ -65,7 +65,8 @@ local function configureNewItem(item)
     local entry = {
         name = item.name,
         displayName = item.displayName or item.name,
-        fingerprint = item.fingerprint,
+        -- CC:T's NBT hash. Present in both AP generations and the only key
+        -- 0.8 filters accept; 0.8 dropped `fingerprint` entirely.
         nbt = item.nbt,
         minThreshold = minThreshold,
         maxThreshold = maxThreshold,

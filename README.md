@@ -5,7 +5,8 @@ the **ME Bridge** from [Advanced Peripherals](https://docs.advanced-peripherals.
 It monitors configured items and requests autocrafts whenever stock drops below the
 amount you set.
 
-Made for **Minecraft 1.20.1**.
+Made for **Minecraft 1.20.1** and **1.21.1**, on either the 0.7 or the 0.8
+Advanced Peripherals ME Bridge API.
 
 > **Disclaimer:** This program was primarily written by AI.
 
@@ -23,7 +24,8 @@ Made for **Minecraft 1.20.1**.
 - **Live monitor** — status view sorted so that problems come first: crafting jobs,
   then errors, then items below minimum, then everything OK.
 - **External monitor support** — optional, with multi-page rotation and an
-  adjustable text scale.
+  adjustable text scale. A grey rule separates the items that need attention
+  from the healthy ones.
 - **Touch controls on Advanced Monitors** — tap to flip pages, tap to toggle the
   slideshow.
 - **Search** — filter the add and remove lists by item name.
@@ -38,15 +40,22 @@ Made for **Minecraft 1.20.1**.
 
 | | |
 |---|---|
-| Minecraft | 1.20.1 |
+| Minecraft | 1.20.1 or 1.21.1 |
 | Mod | CC:Tweaked |
-| Mod | Advanced Peripherals *(for the ME Bridge)* |
+| Mod | Advanced Peripherals 0.7 or 0.8 *(for the ME Bridge)* |
 | Hardware | An Advanced Computer or better, adjacent to an ME Bridge |
 | Optional | A Monitor; an **Advanced Monitor** unlocks the touch controls |
 
-The ME Bridge must be attached to the computer as a peripheral. The program looks
-for a peripheral of type `meBridge`, and exits with a clear message if it finds
-none.
+The ME Bridge must be attached to the computer as a peripheral. The program
+accepts either peripheral type and picks the matching API automatically:
+
+| Advanced Peripherals | Peripheral type | API used |
+|---|---|---|
+| 0.8 | `me_bridge` | `getCraftableItems`, `isCraftable`, `isCrafting`, job objects |
+| 0.7 | `meBridge` | `listCraftableItems`, `isItemCraftable`, `isItemCrafting`, booleans |
+
+If neither is found it exits with a clear message. The startup screen prints
+which API generation was detected.
 
 ---
 
@@ -182,7 +191,16 @@ To update by hand, just run the installer again — it is always safe to re-run.
 ## Troubleshooting
 
 **"No ME Bridge found"** — the bridge is not attached as a peripheral. Check the
-cable, and that the computer and bridge are adjacent.
+cable, and that the computer and bridge are adjacent. Advanced Peripherals 0.8
+renamed the peripheral from `meBridge` to `me_bridge`; this program accepts both,
+so the error means the computer genuinely cannot see it. Also check that the ME
+Bridge is not disabled in the Advanced Peripherals config — 0.8 still wraps a
+disabled bridge, and the program reports that case separately.
+
+**Items show 0 stock after updating Advanced Peripherals** — 0.8 reports stack
+sizes as `count` instead of `amount`; the program normalises both. Items
+configured under 0.7 are still matched by name, but re-add them once to store
+the new NBT hash if they have NBT variants (enchanted books, filled tanks).
 
 **Item won't craft** — the network needs the recipe and its ingredients to be
 available (or requestable) to an AE2 crafting CPU. If the CPU is busy or

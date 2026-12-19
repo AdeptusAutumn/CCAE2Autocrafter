@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.1
+    AE2 Auto Stock Crafter v3.3
     Module: autocrafter.config
 
     Constants, in-memory configuration defaults, and config persistence.
@@ -14,9 +14,15 @@ local STARTUP_FILE = "startup.lua"
 -- Seconds between full AE2 status polls in the live monitor.
 local CHECK_INTERVAL = 5
 
--- Advanced Peripherals 0.7 submits a craft job asynchronously; how long to wait
--- before verifying that the job actually started.
+-- Seconds to wait before verifying that a craft job actually started. Both
+-- Advanced Peripherals 0.7 and 0.8 calculate the recipe asynchronously.
 local CRAFT_VERIFY_DELAY = 0.6
+
+-- Advanced Peripherals 0.8 hands back a job object and keeps calculating in the
+-- background. How long to watch that object for a definite started/failed
+-- state, and how often to look.
+local CRAFT_JOB_TIMEOUT = 3
+local CRAFT_JOB_POLL_INTERVAL = 0.1
 
 -- Legal values for Monitor.setTextScale() in CC:Tweaked: multiples of 0.5
 -- between 0.5 and 5 inclusive. Any other value throws. Never pass anything
@@ -26,7 +32,7 @@ local DEFAULT_MONITOR_SCALE = 0.5
 
 -- The version of the code that is running. Must match version.txt in the repo
 -- root, which is what the installed program compares itself against.
-local VERSION = "3.1"
+local VERSION = "3.3"
 
 -- Where the published version string lives. One short GET; the installer reads
 -- the same file so the two can never disagree about what is current.
@@ -208,6 +214,8 @@ return {
     STARTUP_FILE = STARTUP_FILE,
     CHECK_INTERVAL = CHECK_INTERVAL,
     CRAFT_VERIFY_DELAY = CRAFT_VERIFY_DELAY,
+    CRAFT_JOB_TIMEOUT = CRAFT_JOB_TIMEOUT,
+    CRAFT_JOB_POLL_INTERVAL = CRAFT_JOB_POLL_INTERVAL,
     VERSION = VERSION,
     VERSION_URL = VERSION_URL,
     MONITOR_SCALES = MONITOR_SCALES,

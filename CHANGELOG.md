@@ -4,6 +4,60 @@ Newest first. In-game, view this with `edit /CHANGELOG.md`.
 
 ---
 
+## v3.3
+
+Advanced Peripherals 0.8 support. Runs unchanged on 0.7.
+
+- **Works with the Advanced Peripherals 0.8 ME Bridge.** 0.8 renamed the
+  peripheral from `meBridge` to `me_bridge`, which is why the program stopped
+  finding the bridge at all. Both names are now accepted, and the API generation
+  is detected from the peripheral's own methods rather than from a version
+  string, so alpha builds that move functions around still work.
+- **Per-call API shims.** `listCraftableItems` → `getCraftableItems`,
+  `isItemCraftable` → `isCraftable`, `isItemCrafting` → `isCrafting`,
+  `craftItem(filter)` → `craftItem(cpuName, filter)` returning a job object.
+  The 0.7 calls are still used when they are the ones present.
+- **Item stacks are normalised.** 0.8 reports stack size as `count` where 0.7
+  used `amount`. Both fields are now mirrored onto every stack on the way in, so
+  the GUI, the monitor and the stock logic only ever read `amount`.
+- **Filters use NBT hashes instead of fingerprints.** 0.8 removed
+  `fingerprint`; filters now carry `name` plus CC:T's `nbt` hash. Existing
+  `autocrafter.cfg` entries that only have a fingerprint keep working — they
+  fall back to matching by item name, and are upgraded when re-added.
+- **Craft jobs report real failures.** 0.8's `craftItem` returns a job object
+  that is still calculating when you get it. The program now watches it until it
+  starts, fails or times out, and maps `MISSING_*` / `CPU_*` debug messages onto
+  the existing `missing_ingredients` / `cpu_busy` error states. A job that is
+  merely slow is treated as accepted instead of being reported as missing
+  ingredients, so it is not re-requested on every poll.
+- **A disabled ME Bridge is reported as such.** 0.8 wraps a bridge that is
+  turned off in the mod config and exposes only `peripheralDisabled()`; the
+  program now detects this and says so instead of crashing.
+- The startup screen prints which API generation was detected.
+
+---
+
+## v3.2
+
+Readability release. Crafting behaviour is unchanged.
+
+- **The external monitor now draws a divider between problem items and OK
+  items.** Everything that needs attention (crafting, errors, missing patterns,
+  below-minimum stock) is listed above a grey dashed rule; the healthy items are
+  below it. The divider only appears when both groups have something in them.
+- Paging now counts text rows rather than items, so the divider costs exactly one
+  line and can never push an item off the bottom of the monitor: when the rule
+  lands on a page, the last item that would have fit moves to the next page.
+  On a page that would otherwise open with the divider, the rule is dropped -
+  the whole page is stocked items anyway.
+- Fixed: an item with no crafting pattern but stock above its minimum was sorted
+  into the healthy group and shown below the divider while still reading
+  `NO PATTERN` in red and counting towards `Err:` in the summary line. Such
+  items are now grouped with the errors, so the divider, the label and the
+  summary agree.
+
+---
+
 ## v3.1
 
 Update-awareness release. Crafting behaviour is unchanged.

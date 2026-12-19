@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.1
+    AE2 Auto Stock Crafter v3.3
     Module: autocrafter.gui.menu
 
     The main menu and the live-monitor event loop. This is the only long-lived

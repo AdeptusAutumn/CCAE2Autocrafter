@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.1
+    AE2 Auto Stock Crafter v3.3
     Module: autocrafter.logic
 
     Stock/crafting policy: status evaluation, craft decisions, monitor ordering
@@ -13,15 +13,16 @@ local bridgeModule = require("autocrafter.bridge")
 local util = require("autocrafter.util")
 
 local config = configModule.config
-local safeCall = util.safeCall
 local formatNumber = util.formatNumber
 local getItemMin = util.getItemMin
 local getItemMax = util.getItemMax
 
-local bridge = bridgeModule.getBridge
-local makeItemFilter = bridgeModule.makeItemFilter
 local sameItem = bridgeModule.sameItem
 local getItemInfo = bridgeModule.getItemInfo
+local isCraftable = bridgeModule.isCraftable
+local isCrafting = bridgeModule.isCrafting
+local craftItem = bridgeModule.craftItem
+local probeCraftJob = bridgeModule.probeCraftJob
 local hasAvailableCraftingCPU = bridgeModule.hasAvailableCraftingCPU
 
 -- Alphabetical, case-insensitive.
@@ -49,15 +50,16 @@ local function getStatus(item)
     local info, err = getItemInfo(item)
 
     if not info then
-        local filter = makeItemFilter(item)
-        local okCraftable, isCraftable = safeCall(bridge().isItemCraftable, filter)
-        local okCrafting, isCrafting = safeCall(bridge().isItemCrafting, filter)
+        -- Not stored right now. It may still be craftable on demand, which is
+        -- the whole point of an auto-stocker: 0.8 returns nil for anything the
+        -- network holds zero of.
+        local craftable = isCraftable(item) == true
 
-        if okCraftable and isCraftable then
+        if craftable then
             return {
                 amount = 0,
                 craftable = true,
-                crafting = (okCrafting and isCrafting == true) or false,
+                crafting = isCrafting(item) == true,
                 error = nil
             }
         end
@@ -70,30 +72,29 @@ local function getStatus(item)
         }
     end
 
-    local filter = makeItemFilter(item)
-    local okCrafting, crafting = safeCall(bridge().isItemCrafting, filter)
-    if not okCrafting then
-        crafting = false
-    end
+    local crafting = isCrafting(item) == true
 
-    local isCraftable = info.isCraftable == true
-    if not isCraftable then
-        local okCraft, craftCheck = safeCall(bridge().isItemCraftable, filter)
-        if okCraft and craftCheck == true then
-            isCraftable = true
-        end
+    -- 0.8 stamps isCraftable onto the stack itself; 0.7 does not, so fall back
+    -- to asking the bridge directly.
+    local craftable = info.isCraftable == true
+
+    if not craftable then
+        craftable = isCraftable(item) == true
     end
 
     return {
         amount = tonumber(info.amount) or 0,
-        craftable = isCraftable,
-        crafting = crafting == true,
+        craftable = craftable,
+        crafting = crafting,
         error = nil
     }
 end
 
 -- Requests a craft and verifies that it actually started.
 -- Returns (ok, err, errType).
+--
+-- Both API generations calculate asynchronously, so a successful call only
+-- means "job accepted". Whether it really started is confirmed below.
 local function tryCraft(item, amount, prevAmount)
     -- First check if there is at least one free crafting CPU
     local cpuFree, hasAnyCpu = hasAvailableCraftingCPU()
@@ -103,27 +104,68 @@ local function tryCraft(item, amount, prevAmount)
         return false, "All Crafting CPUs busy", "cpu_busy"
     end
 
-    local filter = makeItemFilter(item, amount)
-
-    local ok, success, err = safeCall(bridge().craftItem, filter)
+    local ok, job, err = craftItem(item, amount)
 
     if not ok then
-        return false, tostring(success), "craft_failed"
+        return false, tostring(job), "craft_failed"
     end
 
-    if not success then
+    -- 0.7 returns a plain boolean; 0.8 returns a job object.
+    local isJobObject = type(job) == "table"
+
+    if not isJobObject and job ~= true then
         return false, tostring(err or "Crafting request failed."), "craft_failed"
     end
 
-    -- In Advanced Peripherals 0.7 on 1.20.1, bridge.craftItem(filter) returns true
-    -- immediately when calculation starts, and AE2 only submits the job if
-    -- job.simulation() is false (all ingredients available).
-    -- Wait briefly for calculation to finish and verify whether the job actually
-    -- started on a CPU or already completed instantaneously.
+    -- 0.8: the job object reports its own state. Watch it until it either
+    -- starts, fails, or the timeout runs out, so a slow background calculation
+    -- is not mistaken for missing ingredients (which would re-request the same
+    -- craft on every poll).
+    if isJobObject then
+        local waited = 0
+
+        while true do
+            local state, debugMessage = probeCraftJob(job)
+
+            if state == "started" or state == "done" then
+                return true, nil, nil
+            end
+
+            if state == "canceled" then
+                return false, "Crafting job was canceled", "craft_failed"
+            end
+
+            if state == "error" then
+                local message = tostring(debugMessage or "")
+
+                if message:find("MISSING", 1, true) then
+                    return false, "Missing ingredients / resources", "missing_ingredients"
+                elseif message:find("CPU", 1, true) then
+                    return false, "All Crafting CPUs busy", "cpu_busy"
+                end
+
+                return false, "Crafting request failed: " .. message, "craft_failed"
+            end
+
+            -- Still calculating. Trust the accepted job rather than guess: the
+            -- next poll re-checks stock and crafting state, and reporting an
+            -- error here would queue a duplicate request.
+            if waited >= configModule.CRAFT_JOB_TIMEOUT then
+                return true, nil, nil
+            end
+
+            sleep(configModule.CRAFT_JOB_POLL_INTERVAL)
+            waited = waited + configModule.CRAFT_JOB_POLL_INTERVAL
+        end
+    end
+
+    -- 0.7 returns true as soon as calculation starts. AE2 only submits the job
+    -- if job.simulation() is false (all ingredients available), so wait briefly
+    -- and verify whether it actually started or already completed.
     sleep(configModule.CRAFT_VERIFY_DELAY)
 
-    local okCrafting, isNowCrafting = safeCall(bridge().isItemCrafting, makeItemFilter(item))
-    if okCrafting and isNowCrafting == true then
+    local crafting = isCrafting(item)
+    if crafting == true then
         return true, nil, nil
     end
 
@@ -140,12 +182,39 @@ local function tryCraft(item, amount, prevAmount)
         return false, "All Crafting CPUs busy", "cpu_busy"
     end
 
-    -- Calculation finished in simulation mode -> missing ingredients or resources
+    -- Calculation finished without starting a job -> missing ingredients.
     return false, "Missing ingredients / resources", "missing_ingredients"
 end
 
 -- Monitor ordering.
--- Priority: 1 crafting, 2 error, 3 below min, 4 stocked. Ties alphabetical.
+-- Priority: 1 crafting, 2 error/no-pattern, 3 below min, 4 stocked.
+-- Ties alphabetical.
+--
+-- Exported along with PRIORITY_OK so gui/monitor.lua can place the divider in
+-- front of the first stocked item using the same rule the sort uses. A second
+-- copy of this predicate in the renderer would drift the moment either side is
+-- changed, and the divider would end up labelling the wrong group.
+local PRIORITY_CRAFTING = 1
+local PRIORITY_ERROR = 2
+local PRIORITY_LOW = 3
+local PRIORITY_OK = 4
+
+-- An item with no pattern is not "stocked" even when it is over the minimum:
+-- getItemStateLabel calls it NO PATTERN in red and the summary counts it under
+-- Err:, so grouping it with the OK items would put a red label below the
+-- divider and contradict both.
+local function getMonitorPriority(status, item)
+    if status.crafting or status.justStarted then
+        return PRIORITY_CRAFTING
+    elseif status.error or not status.craftable then
+        return PRIORITY_ERROR
+    elseif status.amount < getItemMin(item) then
+        return PRIORITY_LOW
+    else
+        return PRIORITY_OK
+    end
+end
+
 local function getSortedMonitorIndices(statuses)
     local sortedIndices = {}
 
@@ -155,23 +224,11 @@ local function getSortedMonitorIndices(statuses)
         end
     end
 
-    local function getPriority(status, item)
-        if status.crafting or status.justStarted then
-            return 1
-        elseif status.error then
-            return 2
-        elseif status.amount < getItemMin(item) then
-            return 3
-        else
-            return 4
-        end
-    end
-
     table.sort(sortedIndices, function(a, b)
         local itemA = config.items[a]
         local itemB = config.items[b]
-        local pa = getPriority(statuses[a], itemA)
-        local pb = getPriority(statuses[b], itemB)
+        local pa = getMonitorPriority(statuses[a], itemA)
+        local pb = getMonitorPriority(statuses[b], itemB)
 
         if pa ~= pb then
             return pa < pb
@@ -263,6 +320,8 @@ return {
     getStatus = getStatus,
     tryCraft = tryCraft,
     getSortedMonitorIndices = getSortedMonitorIndices,
+    getMonitorPriority = getMonitorPriority,
+    PRIORITY_OK = PRIORITY_OK,
     getItemStateLabel = getItemStateLabel,
     pollAllItems = pollAllItems
 }

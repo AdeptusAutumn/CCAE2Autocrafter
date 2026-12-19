@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.1
+    AE2 Auto Stock Crafter v3.3
     Installer / launcher.
 
     Copy this one file to the ComputerCraft computer and run it:
@@ -67,7 +67,7 @@ local REQUIRED = {
 -- Shown in the installer banner. Must be kept in step with the VERSION in
 -- autocrafter/config.lua and with version.txt; the update decision itself is
 -- made from version.txt versus the version recorded in the config, not from this.
-local INSTALLER_VERSION = "3.1"
+local INSTALLER_VERSION = "3.3"
 
 -- Published version string. Same file the installed program checks at startup,
 -- so the two can never disagree about what is current. Deliberately NOT in FILES:

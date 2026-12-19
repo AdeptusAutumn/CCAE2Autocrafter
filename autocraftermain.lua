@@ -1,14 +1,14 @@
 --[[
-    AE2 Auto Stock Crafter v3.1
-    For CC:Tweaked + Advanced Peripherals 0.7
-    Minecraft 1.20.1 / Monifactory
+    AE2 Auto Stock Crafter v3.3
+    For CC:Tweaked + Advanced Peripherals 0.7 or 0.8
+    Minecraft 1.20.1 / 1.21.1
 
     Entry point: terminal setup, ME Bridge check, splash, then the main menu.
     Started either directly (`autocraftermain`) or via the installer.
 
     Requires:
         - ComputerCraft / CC:Tweaked
-        - Advanced Peripherals
+        - Advanced Peripherals 0.7 or 0.8
         - AE2
         - Advanced Peripherals ME Bridge
         - An ME Bridge peripheral connected to the AE2 network
@@ -66,7 +66,7 @@ clear()
 
 print("AE2 Auto Stock Crafter v" .. configModule.VERSION)
 print()
-print("ME Bridge detected.")
+print("ME Bridge detected (AP " .. bridgeModule.getApiVersion() .. " API).")
 print("Configured items: " .. #config.items)
 
 if updateAvailable then
