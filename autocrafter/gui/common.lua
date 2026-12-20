@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     Module: autocrafter.gui.common
 
     Terminal setup, shared drawing helpers, the pager used by every scrolling

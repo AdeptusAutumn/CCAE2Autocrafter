@@ -206,6 +206,19 @@ the new NBT hash if they have NBT variants (enchanted books, filled tanks).
 available (or requestable) to an AE2 crafting CPU. If the CPU is busy or
 ingredients are missing, the item is flagged with an error until that clears.
 
+**Several crafts started for the same item / "WAITING CPU" with CPUs free** —
+this was a bug in 3.3 and earlier, fixed in 3.4. Update with
+`wget run https://raw.githubusercontent.com/AdeptusAutumn/CCAE2Autocrafter/main/autocrafter.lua`.
+The program now records each craft it requests and will not request the same
+item again while that job is still alive, even if the ME Bridge cannot see it.
+If stock still does not recover, the item shows `RETRYING` and is retried with
+a growing delay rather than filling the network with duplicate jobs.
+
+**Lots of "RETRYING"** — an accepted job is ending without bringing stock up.
+Usually the CPU has no room for the output, or something else is consuming the
+item faster than it is crafted. Check the crafting CPU's co-processing and the
+network's storage for the item.
+
 **Monitor shows nothing** — enable it in Settings; confirm it is connected and,
 for touch controls, that it is an *Advanced* monitor.
 

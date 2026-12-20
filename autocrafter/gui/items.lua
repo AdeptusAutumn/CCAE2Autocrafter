@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     Module: autocrafter.gui.items
 
     The three item-list screens: add, remove, edit. Each keeps its own short-lived

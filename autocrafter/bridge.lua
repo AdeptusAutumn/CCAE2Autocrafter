@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     Module: autocrafter.bridge
 
     ME Bridge detection (with the fatal "no bridge" screen) and every direct
@@ -271,6 +271,10 @@ local function isCraftable(item)
     return result == true
 end
 
+-- True/false when the bridge answered, nil when it could not. Returning nil
+-- rather than false matters: "nothing is crafting this" and "the bridge could
+-- not tell us" must not be treated the same, or one failed query re-requests a
+-- craft that is already running.
 local function isCrafting(item)
     local method = (api == "0.8") and bridge.isCrafting or bridge.isItemCrafting
 
@@ -344,12 +348,16 @@ local function probeCraftJob(job)
         return "error", debugMessage, call("getMissingItems")
     end
 
-    if truthy(call("isCraftingStarted")) then
-        return "started", debugMessage
-    end
-
+    -- Done has to be checked before started: BasicCraftJob leaves
+    -- startedCrafting true after the job finishes, so a completed job keeps
+    -- reporting "started" and the caller would hold the item as in-flight
+    -- until its timeout instead of releasing it.
     if truthy(call("isDone")) then
         return "done", debugMessage
+    end
+
+    if truthy(call("isCraftingStarted")) then
+        return "started", debugMessage
     end
 
     -- Still calculating (or no usable accessor answered).

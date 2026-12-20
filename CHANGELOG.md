@@ -4,6 +4,44 @@ Newest first. In-game, view this with `edit /CHANGELOG.md`.
 
 ---
 
+## v3.4
+
+Fix for the craft-request storm: the program queued the same job over and over
+instead of recognising one it had already started, which could tie up every
+crafting CPU in the network and then sit on "WAITING CPU".
+
+- **One request per item, enforced by the program itself.** Deduplication used
+  to depend entirely on the bridge's "is this crafting" query. When that query
+  came back empty — a job still calculating, a job link the bridge had already
+  purged, a CPU AE2 had not re-flagged yet — the program concluded nothing was
+  running and requested the item again on the next poll, and the next. With 16
+  free CPUs AE2 accepted every duplicate, so eight identical jobs for one item
+  plus four each for two others filled the network; only then did everything
+  report `cpu_busy` / "WAITING CPU". The program now records the requests it
+  makes and will not send a second one for the same item while the first is
+  alive. This holds even if the ME Bridge stops answering entirely.
+- **Craft jobs are followed to completion.** On 0.8 the returned job object is
+  kept and polled, so a request is released exactly when the job finishes,
+  fails or is canceled — not on the first poll that fails to see it. A finished
+  job is now detected before `isCraftingStarted`, which stays true after a job
+  completes, so a completed job is no longer held as in-flight until timeout.
+- **Backoff instead of hammering.** An item whose craft ends without bringing
+  stock up is retried after 30 s, doubling per attempt (capped at 10 min),
+  shown as `RETRYING`. Previously the identical request went out again
+  immediately. "Waiting to retry" is also visible on the monitor.
+- **A bridge that cannot answer is no longer read as "nothing is running".**
+  `isCrafting` returns nil when the peripheral throws, which is distinct from a
+  definite "no".
+- **Request tracking survives the interface.** It lives in the logic module, so
+  leaving the monitor and coming back does not forget crafts already running,
+  and it is keyed by item rather than by list position, so adding, removing or
+  reordering entries in Settings cannot transfer a running job to another item.
+- Two new tunables in `autocrafter/config.lua`: `CRAFT_INFLIGHT_TIMEOUT` (how
+  long an unconfirmed request is trusted, default 300 s) and
+  `CRAFT_RETRY_BASE` / `CRAFT_RETRY_CAP` (retry backoff).
+
+---
+
 ## v3.3
 
 Advanced Peripherals 0.8 support. Runs unchanged on 0.7.

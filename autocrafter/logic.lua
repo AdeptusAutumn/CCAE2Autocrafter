@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     Module: autocrafter.logic
 
     Stock/crafting policy: status evaluation, craft decisions, monitor ordering
@@ -91,7 +91,9 @@ local function getStatus(item)
 end
 
 -- Requests a craft and verifies that it actually started.
--- Returns (ok, err, errType).
+-- Returns (ok, err, errType, job). `job` is the Advanced Peripherals 0.8 job
+-- object when the build provides one, so the caller can keep polling it instead
+-- of trusting a later isCrafting() query.
 --
 -- Both API generations calculate asynchronously, so a successful call only
 -- means "job accepted". Whether it really started is confirmed below.
@@ -128,7 +130,7 @@ local function tryCraft(item, amount, prevAmount)
             local state, debugMessage = probeCraftJob(job)
 
             if state == "started" or state == "done" then
-                return true, nil, nil
+                return true, nil, nil, job
             end
 
             if state == "canceled" then
@@ -151,7 +153,7 @@ local function tryCraft(item, amount, prevAmount)
             -- next poll re-checks stock and crafting state, and reporting an
             -- error here would queue a duplicate request.
             if waited >= configModule.CRAFT_JOB_TIMEOUT then
-                return true, nil, nil
+                return true, nil, nil, job
             end
 
             sleep(configModule.CRAFT_JOB_POLL_INTERVAL)
@@ -255,6 +257,8 @@ local function getItemStateLabel(status, item)
             return "WAITING CPU", colors.orange
         elseif status.errorType == "no_cpu" then
             return "NO CPU", colors.red
+        elseif status.errorType == "retry_wait" then
+            return "RETRYING", colors.orange
         else
             return "CRAFT FAILED", colors.red
         end
@@ -267,44 +271,154 @@ local function getItemStateLabel(status, item)
     end
 end
 
+-- Persistent craft-request bookkeeping, held for the life of the program so
+-- leaving the monitor and coming back does not forget requests in flight.
+local moduleState = {}
+
 -- Full status pass over every enabled item, requesting crafts as needed.
--- `lastFailures` is a caller-owned table used to suppress duplicate error noise.
-local function pollAllItems(lastFailures)
+-- `state` defaults to the module-held table; a caller may pass its own (tests).
+-- It carries:
+--   inflight[key]    {started, requested, job} for a craft this program made
+--   retryAt[key]     os.clock() before which no new request is sent
+--   attempts[key]    consecutive failed attempts, for backoff
+--
+-- Why the program tracks its own requests instead of trusting the bridge:
+-- dedupe has to hold even when the bridge cannot answer. Advanced Peripherals
+-- 0.8 reports jobs through a job object that is only usable while the bridge
+-- still holds its link, and isCrafting() only sees jobs whose crafting CPU is
+-- flagged busy at the instant of the query. When either comes up empty -- a
+-- finished job whose link was purged, a CPU AE2 has not re-flagged yet, a unit
+-- that throws -- the old code saw "not crafting" and fired the request again,
+-- on every poll, for every item. That is how 16 CPUs ended up running eight
+-- copies of one job. A craft this program started is therefore remembered here
+-- until stock recovers, and each item is only requested once.
+local function pollAllItems(state)
+    state = state or moduleState
+    state.inflight = state.inflight or {}
+    state.retryAt = state.retryAt or {}
+    state.attempts = state.attempts or {}
+
     local statuses = {}
+    local now = os.clock()
+
+    -- Bookkeeping is keyed by item identity rather than config position, so
+    -- adding, removing or reordering entries in the settings screen cannot move
+    -- an in-flight craft onto a different item.
+    local function itemKey(item)
+        local nbt = type(item.nbt) == "string" and item.nbt or ""
+        return tostring(item.name) .. "\0" .. nbt
+    end
+
+    -- Ends a tracked request. A request is only given up on evidence: the goal
+    -- was reached, the job object reached a terminal state, or it has run far
+    -- longer than any craft this program would queue.
+    local function finishRequest(key)
+        state.inflight[key] = nil
+        state.attempts[key] = nil
+    end
+
+    -- Punts the next request for an item whose craft ended without clearing
+    -- its minimum, doubling the wait each time.
+    local function scheduleRetry(key, from)
+        local attempt = (state.attempts[key] or 0) + 1
+        state.attempts[key] = attempt
+        state.inflight[key] = nil
+        state.retryAt[key] = from + math.min(
+            configModule.CRAFT_RETRY_CAP,
+            configModule.CRAFT_RETRY_BASE * (2 ^ (attempt - 1)))
+    end
 
     for index, item in ipairs(config.items) do
         if item.enabled ~= false then
             local status = getStatus(item)
             statuses[index] = status
 
+            local key = itemKey(item)
             local minThresh = getItemMin(item)
             local maxThresh = getItemMax(item)
+            local inflight = state.inflight[key]
 
-            if status.crafting then
-                -- Currently crafting: clear any previous failure record
-                lastFailures[index] = nil
+            if inflight then
+                -- The bridge confirming a craft for this item means the request
+                -- is alive, so the watchdog deadline is pushed forward.
+                if status.crafting then
+                    inflight.started = now
+                end
+
+                -- Prefer the job object when the build gives us one: it is the
+                -- only source that knows a job ended while the item was still
+                -- below its minimum.
+                local jobState = inflight.job and probeCraftJob(inflight.job)
+
+                if status.amount >= minThresh then
+                    -- Goal reached: forget the request and its backoff.
+                    finishRequest(key)
+                    inflight = nil
+                elseif jobState and jobState ~= "pending" and jobState ~= "started" then
+                    -- The job is over but the item is still short. Queueing
+                    -- another right away is how a job that keeps ending without
+                    -- delivering turns into a request storm, so back off.
+                    scheduleRetry(key, now)
+                    inflight = nil
+                elseif (now - inflight.started) > configModule.CRAFT_INFLIGHT_TIMEOUT then
+                    -- Nothing can confirm it any more (canceled job, CPU torn
+                    -- down, bridge restarted). Give up rather than block the
+                    -- item forever, but back off before asking again.
+                    scheduleRetry(key, now)
+                    inflight = nil
+                end
+            end
+
+            if inflight then
+                -- Already asked for: show it, and never ask twice.
+                status.crafting = true
+                status.justStarted = true
+                status.requested = inflight.requested
+            elseif status.crafting then
+                -- Someone else's job (or one started before a restart).
             elseif status.amount >= minThresh then
-                -- Stock is healthy: clear any previous failure record
-                lastFailures[index] = nil
-            elseif status.error == nil and status.craftable and not status.crafting then
-                local amountToCraft = maxThresh - status.amount
+                state.retryAt[key] = nil
+                state.attempts[key] = nil
+            elseif status.error == nil and status.craftable then
+                local retryAt = state.retryAt[key]
 
-                if amountToCraft > 0 then
-                    local success, err, errType = tryCraft(item, amountToCraft, status.amount)
+                if retryAt and now < retryAt then
+                    -- Backing off after a job that did not deliver.
+                    status.error = "Waiting to retry"
+                    status.errorType = "retry_wait"
+                else
+                    local amountToCraft = maxThresh - status.amount
 
-                    status.requested = amountToCraft
+                    if amountToCraft > 0 then
+                        local success, err, errType, job =
+                            tryCraft(item, amountToCraft, status.amount)
 
-                    if success then
-                        status.justStarted = true
-                        status.crafting = true
-                        lastFailures[index] = nil
-                    else
-                        status.error = err
-                        status.errorType = errType or "craft_failed"
-                        lastFailures[index] = {
-                            error = status.error,
-                            errorType = status.errorType
-                        }
+                        status.requested = amountToCraft
+
+                        if success then
+                            state.inflight[key] = {
+                                started = os.clock(),
+                                requested = amountToCraft,
+                                job = job
+                            }
+                            state.retryAt[key] = nil
+                            status.justStarted = true
+                            status.crafting = true
+                        else
+                            status.error = err
+                            status.errorType = errType or "craft_failed"
+
+                            if errType == "cpu_busy" or errType == "no_cpu" then
+                                -- Transient: retry as soon as a CPU frees up.
+                                state.retryAt[key] = nil
+                            else
+                                local attempt = (state.attempts[key] or 0) + 1
+                                state.attempts[key] = attempt
+                                state.retryAt[key] = os.clock() + math.min(
+                                    configModule.CRAFT_RETRY_CAP,
+                                    configModule.CRAFT_RETRY_BASE * (2 ^ (attempt - 1)))
+                            end
+                        end
                     end
                 end
             end

@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     For CC:Tweaked + Advanced Peripherals 0.7 or 0.8
     Minecraft 1.20.1 / 1.21.1
 

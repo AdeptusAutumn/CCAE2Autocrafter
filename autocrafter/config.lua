@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     Module: autocrafter.config
 
     Constants, in-memory configuration defaults, and config persistence.
@@ -24,6 +24,17 @@ local CRAFT_VERIFY_DELAY = 0.6
 local CRAFT_JOB_TIMEOUT = 3
 local CRAFT_JOB_POLL_INTERVAL = 0.1
 
+-- How long a requested craft is assumed to still be running when nothing else
+-- can confirm it (no usable job object, and isCrafting() says false or cannot
+-- be asked). Deliberately generous: a duplicate job costs a whole CPU, while
+-- waiting a little longer costs nothing but time.
+local CRAFT_INFLIGHT_TIMEOUT = 300
+
+-- Backoff before re-requesting an item whose craft finished without bringing
+-- stock up. Doubles per attempt, capped.
+local CRAFT_RETRY_BASE = 30
+local CRAFT_RETRY_CAP = 600
+
 -- Legal values for Monitor.setTextScale() in CC:Tweaked: multiples of 0.5
 -- between 0.5 and 5 inclusive. Any other value throws. Never pass anything
 -- outside this list.
@@ -32,7 +43,7 @@ local DEFAULT_MONITOR_SCALE = 0.5
 
 -- The version of the code that is running. Must match version.txt in the repo
 -- root, which is what the installed program compares itself against.
-local VERSION = "3.3"
+local VERSION = "3.4"
 
 -- Where the published version string lives. One short GET; the installer reads
 -- the same file so the two can never disagree about what is current.
@@ -216,6 +227,9 @@ return {
     CRAFT_VERIFY_DELAY = CRAFT_VERIFY_DELAY,
     CRAFT_JOB_TIMEOUT = CRAFT_JOB_TIMEOUT,
     CRAFT_JOB_POLL_INTERVAL = CRAFT_JOB_POLL_INTERVAL,
+    CRAFT_INFLIGHT_TIMEOUT = CRAFT_INFLIGHT_TIMEOUT,
+    CRAFT_RETRY_BASE = CRAFT_RETRY_BASE,
+    CRAFT_RETRY_CAP = CRAFT_RETRY_CAP,
     VERSION = VERSION,
     VERSION_URL = VERSION_URL,
     MONITOR_SCALES = MONITOR_SCALES,

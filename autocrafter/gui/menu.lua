@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     Module: autocrafter.gui.menu
 
     The main menu and the live-monitor event loop. This is the only long-lived
@@ -35,10 +35,11 @@ local menu = {}
 local function runMonitor()
     local monitorOffset = 0
     local extPage = 1
-    local lastFailures = {}
 
     while true do
-        local statuses = logic.pollAllItems(lastFailures)
+        -- logic keeps the in-flight request bookkeeping itself, so re-entering
+        -- the monitor does not forget crafts that are already running.
+        local statuses = logic.pollAllItems()
         local sortedIndices = logic.getSortedMonitorIndices(statuses)
         local maxOffset, monitorInfo =
             monitorGui.drawMonitorDisplay(statuses, sortedIndices, monitorOffset, extPage)

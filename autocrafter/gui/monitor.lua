@@ -1,5 +1,5 @@
 --[[
-    AE2 Auto Stock Crafter v3.3
+    AE2 Auto Stock Crafter v3.4
     Module: autocrafter.gui.monitor
 
     External-monitor rendering plus the terminal live display, and the touch
